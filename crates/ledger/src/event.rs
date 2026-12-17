@@ -340,9 +340,9 @@ mod tests {
 
     /// Parses `line`, checks it equals `expected`, and checks re-serializing
     /// gives back exactly `line` (field order and formatting are part of the spec).
-    fn roundtrip(line: &str, expected: Event) {
+    fn roundtrip(line: &str, expected: &Event) {
         let parsed: Event = serde_json::from_str(line).unwrap();
-        assert_eq!(parsed, expected);
+        assert_eq!(&parsed, expected);
         let out = serde_json::to_string(&parsed).unwrap();
         assert_eq!(out, line);
         assert!(!out.contains('\n'));
@@ -352,7 +352,7 @@ mod tests {
     fn init_roundtrip() {
         roundtrip(
             r#"{"v":1,"id":"01JFG7Q2M3X8K4T9VZ5N6P0RAB","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"init"}"#,
-            env("01JFG7Q2M3X8K4T9VZ5N6P0RAB", Op::Init(Init::default())),
+            &env("01JFG7Q2M3X8K4T9VZ5N6P0RAB", Op::Init(Init::default())),
         );
     }
 
@@ -366,7 +366,7 @@ mod tests {
             &format!(
                 r#"{{"v":1,"id":"01JFG7R0C1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"record","tree":"{TREE}","change_id":"kxqyzmlpvwtrsnou","group":"parser-refactor","meta":{{"model":"opus","prompt":{{"blob":"{BLOB}"}}}}}}"#
             ),
-            env(
+            &env(
                 "01JFG7R0C1D2E3F4G5H6J7K8M9",
                 Op::Record(Record {
                     tree: oid(TREE),
@@ -384,7 +384,7 @@ mod tests {
             &format!(
                 r#"{{"v":1,"id":"01JFG7R0C1D2E3F4G5H6J7K8MA","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"record","tree":"{TREE}"}}"#
             ),
-            env(
+            &env(
                 "01JFG7R0C1D2E3F4G5H6J7K8MA",
                 Op::Record(Record {
                     tree: oid(TREE),
@@ -402,7 +402,7 @@ mod tests {
             &format!(
                 r#"{{"v":1,"id":"01JFG7S9C1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"attest","tree":"{TREE}","check":"cargo-test","outcome":"fail","meta":{{"log":{{"blob":"{BLOB}"}}}}}}"#
             ),
-            env(
+            &env(
                 "01JFG7S9C1D2E3F4G5H6J7K8M9",
                 Op::Attest(Attest {
                     tree: oid(TREE),
@@ -420,7 +420,7 @@ mod tests {
             &format!(
                 r#"{{"v":1,"id":"01JFG7TAC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"promote","tree":"{TREE}","commit":"{COMMIT}"}}"#
             ),
-            env(
+            &env(
                 "01JFG7TAC1D2E3F4G5H6J7K8M9",
                 Op::Promote(Promote {
                     tree: oid(TREE),
@@ -438,7 +438,7 @@ mod tests {
             &format!(
                 r#"{{"v":1,"id":"01JFG7VBC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"delete","tree":"{TREE}","reason":"superseded","resolves":["01JFG7TAC1D2E3F4G5H6J7K8M9"]}}"#
             ),
-            env(
+            &env(
                 "01JFG7VBC1D2E3F4G5H6J7K8M9",
                 Op::Delete(Delete {
                     tree: oid(TREE),
@@ -492,7 +492,7 @@ mod tests {
         }
     }
 
-    /// Every line in a ```jsonl block of the spec must parse and re-serialize
+    /// Every line in a `jsonl` code block of the spec must parse and re-serialize
     /// byte-for-byte. Keeps docs/ledger-spec.md in sync with this module.
     #[test]
     fn spec_examples_roundtrip() {

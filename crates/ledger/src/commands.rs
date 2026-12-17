@@ -60,9 +60,9 @@ struct Written<'a> {
     event: &'a Event,
 }
 
-fn append(store: &Store, lock: &Lock, event: Event, human: String) -> Result<Output> {
-    store.append_pending(lock, &event)?;
-    Output::new(&Written { event: &event }, human)
+fn append(store: &Store, lock: &Lock, event: &Event, human: String) -> Result<Output> {
+    store.append_pending(lock, event)?;
+    Output::new(&Written { event }, human)
 }
 
 pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
@@ -83,7 +83,7 @@ pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
         args.machine,
         store.paths.root.display()
     );
-    append(store, &lock, event, human)
+    append(store, &lock, &event, human)
 }
 
 pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
@@ -102,7 +102,7 @@ pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
         }),
     );
     let human = format!("recorded {}", r.tree);
-    append(store, &lock, event, human)
+    append(store, &lock, &event, human)
 }
 
 pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
@@ -123,7 +123,7 @@ pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
         }),
     );
     let human = format!("attested {} {}: {}", tree, args.check, outcome_str(outcome));
-    append(store, &lock, event, human)
+    append(store, &lock, &event, human)
 }
 
 pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
@@ -151,7 +151,7 @@ pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
         }),
     );
     let human = format!("promoted {} as {}", r.tree, commit);
-    append(store, &lock, event, human)
+    append(store, &lock, &event, human)
 }
 
 pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
@@ -172,7 +172,7 @@ pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
         }),
     );
     let human = format!("deleted {tree} (pin dropped by the next `ledger gc`)");
-    append(store, &lock, event, human)
+    append(store, &lock, &event, human)
 }
 
 // ---- readers ------------------------------------------------------------------------
@@ -618,7 +618,7 @@ fn validate_resolves(events: &[Event], tree: &Oid, ids: &[Ulid]) -> Result<()> {
 }
 
 fn outcome_str(o: crate::event::Outcome) -> &'static str {
-    use crate::event::Outcome::*;
+    use crate::event::Outcome::{Error, Fail, Pass, Skip};
     match o {
         Pass => "pass",
         Fail => "fail",

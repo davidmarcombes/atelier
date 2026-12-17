@@ -26,12 +26,11 @@ impl Cache {
     /// Open (or recreate) the cache at `path`. A corrupt or outdated cache
     /// is deleted and rebuilt, never repaired.
     pub fn open(path: &Path) -> Result<Cache> {
-        match Self::try_open(path) {
-            Ok(c) => Ok(c),
-            Err(_) => {
-                let _ = std::fs::remove_file(path);
-                Self::try_open(path)
-            }
+        if let Ok(c) = Self::try_open(path) {
+            Ok(c)
+        } else {
+            let _ = std::fs::remove_file(path);
+            Self::try_open(path)
         }
     }
 
@@ -107,7 +106,7 @@ impl Cache {
         tx.execute("DELETE FROM meta WHERE key = 'built_from'", [])?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('built_from', ?1)",
-            params![head.as_ref().map_or(String::new(), |h| h.to_string())],
+            params![head.as_ref().map_or_else(String::new, ToString::to_string)],
         )?;
         tx.commit()?;
         self.built_from = head;

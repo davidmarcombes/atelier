@@ -105,7 +105,7 @@ pub fn sync(store: &Store, opts: &SyncOptions) -> Result<SyncReport> {
                     report.pins_deleted_remotely = deleted;
                     break;
                 }
-                PushResult::Rejected if attempt < PUSH_ATTEMPTS => continue,
+                PushResult::Rejected if attempt < PUSH_ATTEMPTS => {}
                 PushResult::Rejected => return Err(Error::PushRejected(opts.remote.clone())),
             }
         }
@@ -184,7 +184,7 @@ pub fn fold(store: &Store, lock: &Lock, me: &MachineId) -> Result<usize> {
     let tree = Oid::from(editor.write().ctx(|| "writing ledger tree".into())?);
 
     let msg = format!("ledger: fold {} event(s) from {me}", new.len());
-    let commit = write_commit(store, me, &tree, head.iter().cloned().collect(), &msg)?;
+    let commit = write_commit(store, me, &tree, head.as_slice(), &msg)?;
     store.update_ref(LEDGER_REF, &commit, head.as_ref(), &msg)?;
     store.clear_pending(lock)?;
     Ok(new.len())
@@ -275,7 +275,7 @@ pub fn merge(store: &Store, me: &MachineId, remote: &str) -> Result<MergeKind> {
     }
     let tree = Oid::from(editor.write().ctx(|| "writing merged ledger tree".into())?);
     let msg = format!("ledger: merge {remote} into {me}");
-    let commit = write_commit(store, me, &tree, vec![ours.clone(), theirs], &msg)?;
+    let commit = write_commit(store, me, &tree, &[ours.clone(), theirs], &msg)?;
     store.update_ref(LEDGER_REF, &commit, Some(&ours), &msg)?;
     Ok(MergeKind::Merge)
 }
@@ -533,7 +533,7 @@ fn write_commit(
     store: &Store,
     me: &MachineId,
     tree: &Oid,
-    parents: Vec<Oid>,
+    parents: &[Oid],
     msg: &str,
 ) -> Result<Oid> {
     let sig = store::signature(me.as_str());

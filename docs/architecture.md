@@ -69,7 +69,7 @@ events (with group and meta), the attestations, and who promoted it.
 
 | Component | Status |
 |-----------|--------|
-| `crates/ledger` | implemented: all commands, sync over git; integration tests pending |
+| `crates/ledger` | implemented: all commands, sync over git; unit and end-to-end tests |
 | orchestrator | **planned**: drives jj, agents and checks, calls `ledger`, triggers sync |
 
 Nothing else is planned yet. New components get an ADR and an entry here.

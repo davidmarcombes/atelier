@@ -99,12 +99,11 @@ impl Store {
     /// `.git` above the current directory (jj secondary workspaces have no
     /// `.git`; their `.jj/repo` leads to the git store).
     pub fn open(git_dir: Option<&Path>) -> Result<Store> {
-        let repo = match git_dir {
-            Some(dir) => gix::open(dir).ctx(|| format!("opening git dir {}", dir.display()))?,
-            None => {
-                let cwd = std::env::current_dir().ctx(|| "reading current directory".into())?;
-                discover(&cwd)?
-            }
+        let repo = if let Some(dir) = git_dir {
+            gix::open(dir).ctx(|| format!("opening git dir {}", dir.display()))?
+        } else {
+            let cwd = std::env::current_dir().ctx(|| "reading current directory".into())?;
+            discover(&cwd)?
         };
         let paths = LocalPaths::new(repo.common_dir());
         Ok(Store { repo, paths })
@@ -397,7 +396,7 @@ impl Store {
         };
         let commit = gix::objs::Commit {
             tree: tree.to_gix(),
-            parents: Default::default(),
+            parents: Vec::<gix::ObjectId>::new().into(),
             author: sig.clone(),
             committer: sig,
             encoding: None,

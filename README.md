@@ -4,7 +4,7 @@ My personal software workshop: a local-first toolset for running AI coding
 agents on artisan-scale projects.
 
 **Status:** the `ledger` CLI is implemented (all 11 commands, multi-machine
-sync). Integration tests and the orchestrator are next.
+sync), with unit and end-to-end tests. The orchestrator is next.
 
 ## The three layers
 
@@ -44,10 +44,12 @@ cargo run -p ledger -- --help
 Checks, which must pass before a change is done:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo install --locked cargo-deny cargo-machete   # once
+scripts/check.sh          # fmt, clippy, rustdoc, machete, deny, tests
+scripts/check.sh --fast   # same, but unit tests only
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
 
 Version control uses [jj](https://jj-vcs.github.io/jj/), colocated with git.
 See `agents/jj.md`.

@@ -1,14 +1,27 @@
 # Gates: what must pass before a task is "done"
 
-Run these from the repo root, in this order. All must succeed.
+Run from the repo root (Git Bash on Windows). It must end with
+`all gates passed`:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+scripts/check.sh            # everything (~1-2 min)
+scripts/check.sh --fast     # while iterating: skips integration tests
 ```
 
-If `fmt --check` fails, run `cargo fmt --all` and re-run all three.
+It runs, in order, stopping at the first failure:
+
+| Gate | Command | Catches |
+|------|---------|---------|
+| fmt | `cargo fmt --all --check` | formatting (fix: `cargo fmt --all`) |
+| clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | lint policy in root `Cargo.toml` |
+| doc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | broken doc links |
+| machete | `cargo machete` | unused dependencies |
+| deny | `cargo deny check` | advisories, licenses, duplicate crates, sources (`deny.toml`) |
+| test | `cargo test --workspace --locked` | unit + integration tests |
+
+The final run before "done" must be the full one, not `--fast`. CI
+(`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
+Missing `cargo-deny`/`cargo-machete`: `cargo install --locked cargo-deny cargo-machete`.
 
 ## Also check
 
@@ -25,7 +38,8 @@ If `fmt --check` fails, run `cargo fmt --all` and re-run all three.
 In your final message, for each gate say **pass** or **fail**, and paste:
 
 - for failures: the first error and its location, verbatim;
-- for `cargo test`: the `test result:` summary line(s).
+- for `cargo test`: the `test result:` summary line(s);
+- any `cargo deny` warnings (e.g. new duplicate versions) even when it passes.
 
 Never say "done" with a failing gate. If a gate can't run (missing tool,
 network), say so explicitly and say what you did instead.

@@ -1,7 +1,8 @@
 //! End-to-end tests of the `ledger` binary against real git repositories.
 //! Each test builds its own world (bare remote + clones); see `common/mod.rs`.
 
-#![allow(clippy::unwrap_used)]
+// Clones are named a, b, c, d after their machines (alpha, beta, ...).
+#![allow(clippy::unwrap_used, clippy::many_single_char_names)]
 
 mod common;
 
@@ -135,12 +136,11 @@ fn record_pins_tree_and_stores_meta_blob() {
     let pin = format!("refs/ledger/c/{tree}");
     assert_eq!(a.git(&["cat-file", "-t", &pin]).trim(), "commit");
     assert_eq!(a.rev(&format!("{pin}^{{tree}}")), tree);
-    assert!(
-        a.git(&["rev-list", "--parents", "-n1", &pin])
-            .trim()
-            .split(' ')
-            .count()
-            == 1
+    let parents = a.git(&["rev-list", "--parents", "-n1", &pin]);
+    assert_eq!(
+        parents.split_whitespace().count(),
+        1,
+        "pin commit has no parents"
     );
 }
 

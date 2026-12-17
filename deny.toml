@@ -1,0 +1,53 @@
+# cargo-deny policy: `cargo deny check` (run by scripts/check.sh).
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = false
+
+# Security advisories from the RustSec database.
+[advisories]
+yanked = "deny"
+# Add `{ id = "RUSTSEC-…", reason = "…" }` only with a written reason.
+ignore = []
+
+# Permissive licenses, plus per-crate exceptions below. Our own crates are unpublished and unlicensed
+# (the license is still to be chosen), so they are skipped.
+[licenses]
+confidence-threshold = 0.9
+# The allow-list is a policy, not an inventory: unused entries are fine.
+unused-allowed-license = "allow"
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# Exceptions are per crate, with the reason. Weak (file-level) copyleft is
+# fine for a dependency we use unmodified; strong copyleft (GPL, AGPL) is not.
+exceptions = [
+    # LRU cache inside gix-pack (via gix).
+    { name = "uluru", allow = ["MPL-2.0"] },
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Duplicate versions are reported, not fatal: gix's tree has a few.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# crates.io only; no git dependencies.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

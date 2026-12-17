@@ -11,9 +11,11 @@ intentionally promoted states land in git (the **code store**). See
 
 | Path                  | What                                                  |
 |-----------------------|-------------------------------------------------------|
-| `crates/ledger/`      | the `ledger` CLI and library (the only crate so far)  |
+| `crates/ledger/`      | the `ledger` CLI and library                          |
+| `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `docs/architecture.md`| the three layers and how the parts interact           |
 | `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
+| `docs/issues-spec.md` | DRAFT spec: issue labels, commands, JSON, ready queue |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
@@ -26,6 +28,7 @@ intentionally promoted states land in git (the **code store**). See
 | doing anything (version control, commits, workspaces)   | `agents/jj.md`                      |
 | writing or reviewing Rust                                | `agents/rust.md`                    |
 | changing `crates/ledger/` (events, store, sync, cache, CLI) | `agents/ledger.md` + `agents/rust.md` |
+| picking, starting, filing or closing issues; changing `crates/issues/` | `agents/issues.md`  |
 | about to say a task is done                              | `agents/gates.md`                   |
 | changing behavior, a decision, the spec, or docs         | `agents/docs.md`                    |
 | adding a dependency                                      | `agents/rust.md` (Dependencies)     |

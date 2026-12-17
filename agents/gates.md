@@ -22,12 +22,16 @@ It runs, in order, stopping at the first failure:
 The final run before "done" must be the full one, not `--fast`. CI
 (`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
 Missing `cargo-deny`/`cargo-machete`: `cargo install --locked cargo-deny cargo-machete`.
+The `issues` integration tests need git-bug 0.12.0 (on `PATH` or via
+`ISSUES_GIT_BUG`). Without it they print `SKIPPED …` and pass; if that
+happens, say so in your report.
 
 ## Also check
 
 - `jj st` shows only the files you meant to change. No scratch files, no
   `target/`.
-- Behavior or decision changed? Then `docs/ledger-spec.md` and/or a new ADR are
+- Behavior or decision changed? Then the spec (`docs/ledger-spec.md` or
+  `docs/issues-spec.md`) and/or a new ADR are
   part of the same change (`agents/docs.md`). The spec's `jsonl` examples are
   tested by `event::tests::spec_examples_roundtrip`.
 - Added a dependency? The reason is written down (`agents/rust.md`).

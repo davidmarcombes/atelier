@@ -4,7 +4,9 @@ My personal software workshop: a local-first toolset for running AI coding
 agents on artisan-scale projects.
 
 **Status:** the `ledger` CLI is implemented (all 11 commands, multi-machine
-sync), with unit and end-to-end tests. The orchestrator is next.
+sync), with unit and end-to-end tests. `issues`, a planning layer on top of
+[git-bug](https://github.com/git-bug/git-bug), adds relations, a ready queue
+and validated labels (SHA-1 repositories only, for now). The orchestrator is next.
 
 ## The three layers
 
@@ -27,7 +29,8 @@ orchestrates nothing. Details are in [docs/architecture.md](docs/architecture.md
 AGENTS.md / CLAUDE.md   instructions for coding agents (CLAUDE.md just imports AGENTS.md)
 agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
-docs/                   architecture, ledger spec (draft), ADRs
+crates/issues/          the issues CLI (git-bug wrapper) + library
+docs/                   architecture, ledger and issues specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
 deny.toml               cargo-deny policy (advisories, licenses, sources)
 .github/workflows/      CI: runs scripts/check.sh on Linux and Windows
@@ -42,7 +45,12 @@ MSVC build tools).
 ```sh
 cargo build
 cargo run -p ledger -- --help
+cargo run -p issues -- --help
 ```
+
+`issues` needs [git-bug](https://github.com/git-bug/git-bug/releases) 0.12.0 on
+`PATH` (or `ISSUES_GIT_BUG` pointing at it). Its integration tests are
+skipped, with a message, when git-bug is missing.
 
 Checks, which must pass before a change is done:
 

@@ -1,0 +1,65 @@
+{
+    "id": "845a38cba6270e28d37a20efb7247cc48d7d19edf75d3ba5fc3f8d56b9004684",
+    "human_id": "845a38c",
+    "create_time": {
+        "timestamp": 1797529727,
+        "time": "2026-12-17T18:48:47+01:00"
+    },
+    "edit_time": {
+        "timestamp": 1797529731,
+        "time": "2026-12-17T18:48:51+01:00"
+    },
+    "status": "closed",
+    "labels": [
+        "found-in:b93809df7f9078f0882d6c19696fb7ddae739354be68aa2f109e0a3c3c5f933e",
+        "p:0",
+        "type:bug"
+    ],
+    "title": "Parser drops trailing field",
+    "author": {
+        "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+        "human_id": "af2f47f",
+        "name": "Fixture Agent",
+        "login": ""
+    },
+    "actors": [
+        {
+            "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+            "human_id": "af2f47f",
+            "name": "Fixture Agent",
+            "login": ""
+        }
+    ],
+    "participants": [
+        {
+            "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+            "human_id": "af2f47f",
+            "name": "Fixture Agent",
+            "login": ""
+        }
+    ],
+    "comments": [
+        {
+            "id": "884455a38acba63270e828d3c7a20befb7a247c6c48d27d197edf705d3bea5fc",
+            "human_id": "884455a",
+            "author": {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            },
+            "message": "Seen on CSV input."
+        },
+        {
+            "id": "814e58a387cba61270ea28d327a207efb77247ccc48d87d193edf7c5d3bda5fc",
+            "human_id": "814e58a",
+            "author": {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            },
+            "message": "Fixed in parser.rs"
+        }
+    ]
+}

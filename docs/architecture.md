@@ -70,6 +70,11 @@ events (with group and meta), the attestations, and who promoted it.
 | Component | Status |
 |-----------|--------|
 | `crates/ledger` | implemented: all commands, sync over git; unit and end-to-end tests |
-| orchestrator | **planned**: drives jj, agents and checks, calls `ledger`, triggers sync |
+| `crates/issues` | implemented: planning on top of git-bug (relations, ready queue, validated labels), `issues-spec.md`, ADR 0025; SHA-1 repositories only |
+| git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
+| orchestrator | **planned**: drives jj, agents and checks, calls `ledger` and `issues`, triggers sync (ledger and `git bug pull`/`push`) |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
+
+**Issues ↔ ledger** is a convention, not a dependency: candidates for an
+issue are recorded with `ledger record --group bug:<short-id>` [ADR 0025].

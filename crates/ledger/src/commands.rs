@@ -16,7 +16,7 @@ use crate::event::{
     Attest, Delete, Event, Init, MachineId, Meta, MetaValue, Oid, Op, Promote, Record,
 };
 use crate::state::{self, Candidate, Conflict, State};
-use crate::store::{LEDGER_REF, REMOTE_TRACKING_PREFIX, Store, pin_ref};
+use crate::store::{self, LEDGER_REF, Lock, REMOTE_TRACKING_PREFIX, Store, pin_ref};
 use crate::sync::{self, SyncOptions};
 use crate::{Error, Result};
 
@@ -51,19 +51,22 @@ pub fn all_events(store: &Store) -> Result<(Vec<Event>, HashSet<Ulid>)> {
 }
 
 // ---- writers ----------------------------------------------------------------------
+//
+// Spec §6: every writer takes the lock first and holds it until its event is
+// appended, so validation, pinning and the append see one consistent state.
 
 #[derive(Serialize)]
 struct Written<'a> {
     event: &'a Event,
 }
 
-fn append(store: &Store, event: Event, human: String) -> Result<Output> {
-    let lock = store.lock()?;
-    store.append_pending(&lock, &event)?;
+fn append(store: &Store, lock: &Lock, event: Event, human: String) -> Result<Output> {
+    store.append_pending(lock, &event)?;
     Output::new(&Written { event: &event }, human)
 }
 
 pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
+    let lock = store.lock()?;
     if let Some(m) = store.machine()? {
         return Err(Error::AlreadyInitialized(m));
     }
@@ -73,19 +76,18 @@ pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
     if store.machine_known(&args.machine)? {
         return Err(Error::MachineIdInUse(args.machine.clone()));
     }
-    let lock = store.lock()?;
     store.write_machine(&args.machine)?;
     let event = Event::new(args.machine.clone(), Op::Init(Init::default()));
-    store.append_pending(&lock, &event)?;
     let human = format!(
         "initialized ledger as machine `{}` in {}",
         args.machine,
         store.paths.root.display()
     );
-    Output::new(&Written { event: &event }, human)
+    append(store, &lock, event, human)
 }
 
 pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
+    let lock = store.lock()?;
     let me = store.require_machine()?;
     let r = store.resolve(&args.candidate)?;
     let meta = build_meta(store, &args.meta)?;
@@ -100,10 +102,11 @@ pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
         }),
     );
     let human = format!("recorded {}", r.tree);
-    append(store, event, human)
+    append(store, &lock, event, human)
 }
 
 pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
+    let lock = store.lock()?;
     let me = store.require_machine()?;
     let tree = tree_arg(store, &args.candidate)?;
     let (events, _) = all_events(store)?;
@@ -120,10 +123,11 @@ pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
         }),
     );
     let human = format!("attested {} {}: {}", tree, args.check, outcome_str(outcome));
-    append(store, event, human)
+    append(store, &lock, event, human)
 }
 
 pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
+    let lock = store.lock()?;
     let me = store.require_machine()?;
     let r = store.resolve(&args.candidate)?;
     let commit = match &args.commit {
@@ -147,10 +151,11 @@ pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
         }),
     );
     let human = format!("promoted {} as {}", r.tree, commit);
-    append(store, event, human)
+    append(store, &lock, event, human)
 }
 
 pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
+    let lock = store.lock()?;
     let me = store.require_machine()?;
     let tree = tree_arg(store, &args.candidate)?;
     let (events, _) = all_events(store)?;
@@ -167,7 +172,7 @@ pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
         }),
     );
     let human = format!("deleted {tree} (pin dropped by the next `ledger gc`)");
-    append(store, event, human)
+    append(store, &lock, event, human)
 }
 
 // ---- readers ------------------------------------------------------------------------
@@ -371,6 +376,8 @@ struct StatusReport {
     machine: Option<MachineId>,
     group: Option<String>,
     pending: usize,
+    /// Last successful online sync (local; `None` = never).
+    last_sync: Option<store::LastSync>,
     ledger: Option<Oid>,
     remotes: BTreeMap<String, Oid>,
     candidates: BTreeMap<State, usize>,
@@ -405,6 +412,7 @@ pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
         machine,
         group: args.group.clone(),
         pending: pending_count,
+        last_sync: store.last_sync()?,
         ledger: store.ref_id(LEDGER_REF)?,
         remotes,
         candidates: counts,
@@ -425,6 +433,17 @@ pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
         }
     }
     let _ = writeln!(h, "pending:  {} event(s) not yet synced", report.pending);
+    match &report.last_sync {
+        Some(s) => {
+            let at =
+                s.at.format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_default();
+            let _ = writeln!(h, "synced:   {at} with {}", s.remote);
+        }
+        None => {
+            let _ = writeln!(h, "synced:   never");
+        }
+    }
     let _ = writeln!(
         h,
         "ledger:   {}",

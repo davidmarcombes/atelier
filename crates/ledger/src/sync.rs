@@ -56,15 +56,20 @@ pub struct SyncReport {
 
 pub fn sync(store: &Store, opts: &SyncOptions) -> Result<SyncReport> {
     let me = store.require_machine()?;
+    if !opts.offline {
+        validate_remote(&opts.remote)?;
+        // Fetch before folding, so a machine-id collision aborts with the
+        // local ledger untouched. Network I/O never runs under the lock.
+        fetch_remote_ledger(store, &opts.remote)?;
+    }
+    // The lock covers only check + fold: a slow push must not block writers.
     let lock = store.lock()?;
     let before = store.ref_id(LEDGER_REF)?;
     if !opts.offline {
-        validate_remote(&opts.remote)?;
-        // Fetch and check first, so a machine-id collision aborts before folding.
-        fetch_remote_ledger(store, &opts.remote)?;
         check_own_file(store, &me, &opts.remote)?;
     }
     let folded = fold(store, &lock, &me)?;
+    drop(lock);
     let mut report = SyncReport {
         machine: me.clone(),
         remote: None,
@@ -104,8 +109,8 @@ pub fn sync(store: &Store, opts: &SyncOptions) -> Result<SyncReport> {
                 PushResult::Rejected => return Err(Error::PushRejected(opts.remote.clone())),
             }
         }
+        store.write_last_sync(&opts.remote)?;
     }
-    drop(lock);
     report.after = store.ref_id(LEDGER_REF)?;
     let mut cache = crate::cache::Cache::open(&store.paths.cache)?;
     cache.refresh(store)?;
@@ -230,7 +235,7 @@ pub fn merge(store: &Store, me: &MachineId, remote: &str) -> Result<MergeKind> {
     if ours == theirs || is_ancestor(store, &theirs, &ours)? {
         return Ok(MergeKind::UpToDate);
     }
-    if is_ancestor(store, &ours, &theirs)? {
+    if is_ancestor(store, &ours, &theirs)? && !any_ours_newer(store, me, &our_tree, &their_tree)? {
         // Their copy of our file equals ours (prefix check above, and they
         // descend from us), so a fast-forward loses nothing.
         store.update_ref(
@@ -242,20 +247,25 @@ pub fn merge(store: &Store, me: &MachineId, remote: &str) -> Result<MergeKind> {
         return Ok(MergeKind::FastForward);
     }
 
-    // True merge: start from theirs, take our own file, keep files and blobs only we have.
+    // True merge: start from theirs, take our own file; for other machines'
+    // files keep whichever copy extends the other (ADR 0020).
     let mut editor = store
         .repo
         .edit_tree(their_tree.to_gix())
         .ctx(|| "editing ledger tree".into())?;
-    let their_files: BTreeSet<MachineId> = store
+    let their_files: BTreeMap<MachineId, Oid> = store
         .events_files(&their_tree)?
         .into_iter()
-        .map(|f| f.machine)
+        .map(|f| (f.machine, f.blob))
         .collect();
     for f in store.events_files(&our_tree)? {
-        if f.machine == *me || !their_files.contains(&f.machine) {
-            upsert_blob(&mut editor, &events_path(&f.machine), &f.blob)?;
+        if f.machine != *me
+            && let Some(their_blob) = their_files.get(&f.machine)
+            && !ours_is_newer(store, &f.machine, &f.blob, their_blob)?
+        {
+            continue;
         }
+        upsert_blob(&mut editor, &events_path(&f.machine), &f.blob)?;
     }
     let their_blobs = blob_entries(store, &their_tree)?;
     for b in blob_entries(store, &our_tree)? {
@@ -541,6 +551,43 @@ fn write_commit(
         .write_object(&commit)
         .ctx(|| "writing ledger commit".into())?;
     Ok(Oid::from(id))
+}
+
+/// Would taking their tree lose events we have for some other machine?
+fn any_ours_newer(store: &Store, me: &MachineId, ours: &Oid, theirs: &Oid) -> Result<bool> {
+    let their_files: BTreeMap<MachineId, Oid> = store
+        .events_files(theirs)?
+        .into_iter()
+        .map(|f| (f.machine, f.blob))
+        .collect();
+    for f in store.events_files(ours)? {
+        if f.machine == *me {
+            continue;
+        }
+        match their_files.get(&f.machine) {
+            None => return Ok(true),
+            Some(t) if ours_is_newer(store, &f.machine, &f.blob, t)? => return Ok(true),
+            Some(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+/// For another machine's events file present on both sides: `true` if our
+/// copy strictly extends theirs, `false` if theirs extends (or equals) ours,
+/// an error if neither is a prefix of the other.
+fn ours_is_newer(store: &Store, machine: &MachineId, ours: &Oid, theirs: &Oid) -> Result<bool> {
+    if ours == theirs {
+        return Ok(false);
+    }
+    let (o, t) = (store.read_blob(ours)?, store.read_blob(theirs)?);
+    if o.starts_with(&t) {
+        Ok(true)
+    } else if t.starts_with(&o) {
+        Ok(false)
+    } else {
+        Err(Error::EventsDiverged(machine.clone()))
+    }
 }
 
 fn is_ancestor(store: &Store, ancestor: &Oid, descendant: &Oid) -> Result<bool> {

@@ -88,6 +88,17 @@ pub enum Error {
         found: MachineId,
     },
 
+    #[error(
+        "another ledger process holds {}; gave up after {secs}s (set LEDGER_LOCK_TIMEOUT to wait longer)",
+        .path.display()
+    )]
+    LockTimeout { path: PathBuf, secs: u64 },
+
+    #[error(
+        "events/{0}.jsonl differs between local and remote and neither extends the other; refusing to merge"
+    )]
+    EventsDiverged(MachineId),
+
     #[error("{0} changed concurrently; retry")]
     Concurrent(String),
 

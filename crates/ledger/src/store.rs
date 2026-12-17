@@ -3,9 +3,10 @@
 //! See "Layout" and "Write path" in `docs/ledger-spec.md`.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gix::bstr::ByteSlice;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
@@ -35,6 +36,11 @@ pub const PENDING_FILE: &str = "pending.jsonl";
 pub const CACHE_FILE: &str = "cache.db";
 pub const MACHINE_ID_FILE: &str = "machine-id";
 pub const LOCK_FILE: &str = "lock";
+pub const LAST_SYNC_FILE: &str = "last-sync";
+
+/// Seconds to wait for the lock; overrides the 30 s default.
+pub const LOCK_TIMEOUT_ENV: &str = "LEDGER_LOCK_TIMEOUT";
+const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Resolved paths under `<git-common-dir>/ledger/`.
 #[derive(Debug, Clone)]
@@ -44,6 +50,7 @@ pub struct LocalPaths {
     pub cache: PathBuf,
     pub machine_id: PathBuf,
     pub lock: PathBuf,
+    pub last_sync: PathBuf,
 }
 
 impl LocalPaths {
@@ -54,6 +61,7 @@ impl LocalPaths {
             cache: root.join(CACHE_FILE),
             machine_id: root.join(MACHINE_ID_FILE),
             lock: root.join(LOCK_FILE),
+            last_sync: root.join(LAST_SYNC_FILE),
             root,
         }
     }
@@ -137,7 +145,8 @@ impl Store {
             .ctx(|| format!("creating {}", self.paths.root.display()))
     }
 
-    /// Take the ledger lock (blocks until available).
+    /// Take the ledger lock, waiting up to [`lock_timeout`] for another
+    /// `ledger` process to release it.
     pub fn lock(&self) -> Result<Lock> {
         self.ensure_dir()?;
         let file = OpenOptions::new()
@@ -146,9 +155,53 @@ impl Store {
             .write(true)
             .open(&self.paths.lock)
             .ctx(|| format!("opening {}", self.paths.lock.display()))?;
-        file.lock()
-            .ctx(|| format!("locking {}", self.paths.lock.display()))?;
-        Ok(Lock { _file: file })
+        let timeout = lock_timeout();
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { _file: file }),
+                Err(TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(Error::LockTimeout {
+                        path: self.paths.lock.clone(),
+                        secs: timeout.as_secs(),
+                    });
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(Error::Io {
+                        what: format!("locking {}", self.paths.lock.display()),
+                        source: e,
+                    });
+                }
+            }
+        }
+    }
+
+    /// When and where the last successful online `sync` went.
+    pub fn last_sync(&self) -> Result<Option<LastSync>> {
+        match fs::read(&self.paths.last_sync) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io {
+                what: format!("reading {}", self.paths.last_sync.display()),
+                source: e,
+            }),
+        }
+    }
+
+    pub fn write_last_sync(&self, remote: &str) -> Result<()> {
+        let rec = LastSync {
+            at: time::OffsetDateTime::now_utc()
+                .replace_nanosecond(0)
+                .unwrap_or_else(|_| time::OffsetDateTime::now_utc()),
+            remote: remote.to_owned(),
+        };
+        let tmp = self.paths.last_sync.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&rec)?).ctx(|| format!("writing {}", tmp.display()))?;
+        fs::rename(&tmp, &self.paths.last_sync)
+            .ctx(|| format!("writing {}", self.paths.last_sync.display()))
     }
 
     /// Append one event to `pending.jsonl` in a single write.
@@ -433,6 +486,23 @@ impl Store {
             .flat_map(|f| f.events)
             .collect())
     }
+}
+
+/// Contents of `<git-common-dir>/ledger/last-sync` (local, never synced).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LastSync {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: time::OffsetDateTime,
+    pub remote: String,
+}
+
+/// How long [`Store::lock`] waits: `LEDGER_LOCK_TIMEOUT` seconds if set and
+/// valid, else 30 s.
+pub fn lock_timeout() -> Duration {
+    std::env::var(LOCK_TIMEOUT_ENV)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_LOCK_TIMEOUT, Duration::from_secs)
 }
 
 pub fn pin_ref(tree: &Oid) -> String {

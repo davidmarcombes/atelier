@@ -593,3 +593,96 @@ fn git_dir_flag_works_from_elsewhere() {
     let st = other.ok(&["--git-dir", git_dir.to_str().unwrap(), "status"]);
     assert_eq!(st["machine"], "alpha");
 }
+
+// ---- merge safety, last sync, lock (ADR 0020) -------------------------------------------------
+
+#[test]
+fn merge_keeps_newer_copy_of_another_machines_file() {
+    // A mirror remote holds an older copy of beta's file. Merging with it
+    // must not drop beta's later events.
+    let w = World::new("merge_newer_copy");
+    let mirror = w.bare("mirror");
+    let mirror = mirror.to_str().unwrap();
+    let b = w.clone("b");
+    b.git(&["remote", "add", "mirror", mirror]);
+    b.init("beta");
+    b.ok(&["sync"]);
+    b.ok(&["sync", "--remote", "mirror"]); // mirror: beta has 1 event
+    b.ok(&["record", "HEAD"]);
+    b.ok(&["sync"]); // origin: beta has 2 events
+
+    let c = w.clone("c");
+    c.git(&["remote", "add", "mirror", mirror]);
+    c.init("gamma");
+    c.ok(&["sync"]); // c sees beta's 2 events
+
+    // d writes to the mirror only, so the mirror diverges from c's history.
+    let d = w.clone("d");
+    d.git(&["remote", "add", "mirror", mirror]);
+    d.ok(&["init", "--machine", "delta", "--offline"]);
+    d.ok(&["sync", "--remote", "mirror"]);
+
+    let s = c.ok(&["sync", "--remote", "mirror"]);
+    assert_eq!(s["merge"], "merge");
+    let beta_events = c.ok(&["log", "--machine", "beta"]);
+    assert_eq!(
+        ops(&beta_events),
+        ["record", "init"],
+        "beta's record must survive"
+    );
+    let mirror_copy = c.git(&["show", "refs/ledger/main:events/beta.jsonl"]);
+    assert_eq!(mirror_copy.lines().count(), 2);
+    // And the mirror now has the newer copy too.
+    d.ok(&["sync", "--remote", "mirror"]);
+    assert_eq!(
+        ops(&d.ok(&["log", "--machine", "beta"])),
+        ["record", "init"]
+    );
+}
+
+#[test]
+fn status_reports_last_online_sync() {
+    let w = World::new("last_sync");
+    let a = w.clone("a");
+    a.init("alpha");
+    assert!(a.ok(&["status"])["last_sync"].is_null());
+    a.ok(&["sync", "--offline"]);
+    assert!(
+        a.ok(&["status"])["last_sync"].is_null(),
+        "offline sync doesn't count"
+    );
+    a.ok(&["sync"]);
+    let last = &a.ok(&["status"])["last_sync"];
+    assert_eq!(last["remote"], "origin");
+    assert!(last["at"].as_str().unwrap().ends_with('Z'));
+    assert!(a.run(&["status"]).stdout.contains("with origin"));
+}
+
+#[test]
+fn writers_time_out_when_the_lock_is_held() {
+    let w = World::new("lock_timeout");
+    let a = w.clone("a");
+    a.init("alpha");
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(a.ledger_dir().join("lock"))
+        .unwrap();
+    held.lock().unwrap();
+
+    let r = a.run_env(
+        &["--json", "record", "HEAD"],
+        &[("LEDGER_LOCK_TIMEOUT", "1")],
+    );
+    assert!(!r.ok);
+    assert!(
+        r.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("another ledger process holds")
+    );
+    // Readers don't take the lock.
+    assert_eq!(a.ok(&["status"])["pending"], 1);
+
+    drop(held);
+    a.ok(&["record", "HEAD"]);
+}

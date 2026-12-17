@@ -9,8 +9,8 @@ together, in the same change.
    `events/*.jsonl`, never edit, delete, reorder or rewrite it. Corrections
    are new events.
 2. **Own file only.** A machine appends only to `events/<its-id>.jsonl`. Other
-   machines' files are copied verbatim from the remote during merge, never
-   modified.
+   machines' files are copied verbatim during merge (the copy that extends the
+   other, ADR 0020), never modified, never shortened.
 3. **Versioned.** Every event carries `"v": 1`. Readers reject unknown versions
    (`Error::UnsupportedVersion`); they never guess. A schema change means a new
    version, an ADR, a spec update and new round-trip tests, and v1 must stay

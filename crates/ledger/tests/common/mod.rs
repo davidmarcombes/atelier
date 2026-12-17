@@ -84,6 +84,16 @@ impl World {
         c
     }
 
+    /// Another empty bare repository `<root>/<name>.git` (e.g. a mirror remote).
+    pub fn bare(&self, name: &str) -> PathBuf {
+        let dir = format!("{name}.git");
+        self.git_in(
+            &self.root,
+            &["init", "--quiet", "--bare", "--initial-branch=main", &dir],
+        );
+        self.root.join(dir)
+    }
+
     /// Refs on the remote, as `name -> id`.
     pub fn remote_refs(&self) -> Vec<(String, String)> {
         self.git_in(
@@ -147,11 +157,18 @@ impl Clone {
 
     /// Run `ledger <args>` in this clone.
     pub fn run(&self, args: &[&str]) -> Run {
+        self.run_env(args, &[])
+    }
+
+    /// Like [`Clone::run`], with extra environment variables.
+    pub fn run_env(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
         let out: Output = Command::new(env!("CARGO_BIN_EXE_ledger"))
             .args(args)
             .current_dir(&self.dir)
             .envs(git_env(&self.world_root))
             .env_remove("LEDGER_GIT_DIR")
+            .env_remove("LEDGER_LOCK_TIMEOUT")
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         Run {

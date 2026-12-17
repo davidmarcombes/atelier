@@ -156,7 +156,8 @@ A candidate's state is computed, never stored:
 | `machine-id`    | the machine id, one line                                    |
 | `pending.jsonl` | events written since the last sync, same format as §3       |
 | `cache.db`      | SQLite cache [0009]; delete it at any time                  |
-| `lock`          | lock file held while appending to `pending.jsonl` or syncing |
+| `lock`          | held by writers, `gc`, and `sync` during check + fold only [0021] |
+| `last-sync`     | `{"at", "remote"}` of the last successful online sync     |
 
 ### Refs
 
@@ -178,7 +179,8 @@ blobs/<oid[0..2]>/<oid>       # every blob referenced from meta [0007]
 1. Resolve the git dir: `--git-dir` / `LEDGER_GIT_DIR` if set; otherwise walk up
    from the cwd and use the nearest `.jj/repo` (followed to `store/git_target`,
    also through a secondary workspace's `.jj/repo` file) or `.git`, whichever comes first.
-2. Take `lock`.
+2. Take `lock`, held until step 5. If another `ledger` process holds it, wait
+   up to 30 s (`LEDGER_LOCK_TIMEOUT` seconds if set), then fail [0021].
 3. For each `--meta k=@path`, write the file as a git blob and use `{"blob": oid}`.
    Until the next sync, the blob is loose and unreferenced, so sync soon
    (git prunes unreachable objects after about 2 weeks).
@@ -198,27 +200,31 @@ local or fetched ledger tree [0019]. Two clones must never share a machine id;
 The orchestrator triggers sync, not hooks. All ref updates are compare-and-swap
 (the expected old value is given), and nothing is ever forced.
 
-0. **Check** (online only). Take `lock`, fetch `refs/ledger/main` (as in step 2)
-   and verify that the remote `events/<me>.jsonl` is a prefix of the local one.
-   If it isn't, abort *before* folding (machine id in use elsewhere [0019]).
-1. **Fold.** Take `lock`. Read `pending.jsonl`. Starting from the tree of
+0. **Check.** Online only: fetch `refs/ledger/main` (as in step 2), *then*
+   take `lock` and verify that the remote `events/<me>.jsonl` is a prefix of the
+   local one. If it isn't, abort *before* folding (machine id in use elsewhere
+   [0019]). Offline: just take `lock`.
+1. **Fold.** Still under `lock`. Read `pending.jsonl`. Starting from the tree of
    `refs/ledger/main` (or an empty tree), append each pending event to
    `events/<me>.jsonl`, skipping ids already present (this makes fold
    idempotent after a crash). Add the referenced blobs under `blobs/`. Write a
    commit whose parent is the old ref value, CAS-update `refs/ledger/main`, then
-   truncate `pending.jsonl`. With `--offline`, stop here.
+   truncate `pending.jsonl` and release `lock`; steps 2–5 never hold it. With
+   `--offline`, stop here.
 2. **Fetch** `refs/ledger/main` from R into `refs/ledger-remotes/R/main`, and
    fetch `refs/ledger/c/*` into `refs/ledger/c/*` (pins are content-named, so a
    name never changes target). Never prune: that would delete local pins that
    haven't been pushed yet.
 3. **Merge.**
    - If the remote is missing or is an ancestor of local, there is nothing to merge.
-   - If local is an ancestor of the remote, fast-forward.
+   - If local is an ancestor of the remote, fast-forward, unless local has a
+     longer copy of some other machine's file; then merge as below [0020].
    - Otherwise, write a merge commit with parents `[local, remote]` and this tree:
      - `events/<me>.jsonl` comes from local. The remote copy must be a prefix of
        it; if not, **abort** (the machine id is used elsewhere).
-     - Every other `events/*.jsonl` comes from the remote. If the remote lacks a
-       file that local has, keep local's copy.
+     - Every other `events/*.jsonl`: whichever copy extends the other (the
+       remote's if equal, local's if only local has it). If neither is a prefix of
+       the other, **abort** [0020].
      - `blobs/` is the union.
    - CAS-update `refs/ledger/main`.
 4. **Push** to R, without force, in a single `git push`:
@@ -229,7 +235,8 @@ The orchestrator triggers sync, not hooks. All ref updates are compare-and-swap
    - a deletion `:refs/ledger/c/<tree>` for every remote pin whose candidate is
      `deleted` [0015].
    If the push is rejected, go back to step 2 (at most 3 times), then fail.
-5. Rebuild or refresh the cache, and report conflicts.
+5. Record `{"at", "remote"}` in `last-sync`, refresh the cache, and report
+   conflicts.
 
 **Transport** [0016]: steps 2 and 4 shell out to `git fetch` / `git push`
 (`git --git-dir <dir>`, explicit refspecs, never `--force`, never `--prune`), so
@@ -275,7 +282,7 @@ Fields appear in declaration order. Events keep their canonical §3 form; in
 | `log` | `{"events": [..], "conflicts": [..]}` (events newest first) |
 | `show` | `{"tree", "state", "recorded", "groups", "commits", "effective", "pinned", "conflict", "events"}` |
 | `why` | `{"commit", "via": "promote"\|"tree"\|null, "candidates": [<show>..]}` |
-| `status` | `{"machine", "group", "pending", "ledger", "remotes", "candidates": {state: n}, "pins", "conflicts"}` |
+| `status` | `{"machine", "group", "pending", "last_sync": {"at", "remote"}|null, "ledger", "remotes", "candidates": {state: n}, "pins", "conflicts"}` |
 | `sync` | `{"machine", "remote", "folded", "before", "after", "merge", "pushed", "pins_fetched", "pins_pushed", "pins_deleted_remotely", "conflicts"}` |
 | `gc` | `{"dry_run", "dropped": [tree..]}` |
 

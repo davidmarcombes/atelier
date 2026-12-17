@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
+use ulid::Ulid;
 
 use crate::event::{MachineId, Outcome};
 use crate::{Error, Result};
@@ -119,6 +120,9 @@ pub struct PromoteArgs {
     /// The commit that landed. Defaults to CANDIDATE, which must then be a commit.
     #[arg(long)]
     pub commit: Option<String>,
+    /// Id of a conflicting promote/delete event this settles. Repeatable.
+    #[arg(long = "resolves", value_name = "EVENT_ID")]
+    pub resolves: Vec<Ulid>,
     #[command(flatten)]
     pub meta: MetaArgs,
 }
@@ -129,6 +133,9 @@ pub struct DeleteArgs {
     pub candidate: String,
     #[arg(long)]
     pub reason: Option<String>,
+    /// Id of a conflicting promote/delete event this settles. Repeatable.
+    #[arg(long = "resolves", value_name = "EVENT_ID")]
+    pub resolves: Vec<Ulid>,
     #[command(flatten)]
     pub meta: MetaArgs,
 }
@@ -236,6 +243,8 @@ impl FromStr for MetaArg {
 pub enum OutcomeArg {
     Pass,
     Fail,
+    Skip,
+    Error,
 }
 
 impl From<OutcomeArg> for Outcome {
@@ -243,6 +252,8 @@ impl From<OutcomeArg> for Outcome {
         match o {
             OutcomeArg::Pass => Outcome::Pass,
             OutcomeArg::Fail => Outcome::Fail,
+            OutcomeArg::Skip => Outcome::Skip,
+            OutcomeArg::Error => Outcome::Error,
         }
     }
 }
@@ -278,10 +289,17 @@ mod tests {
                 "--check",
                 "cargo-test",
                 "--outcome",
-                "pass",
+                "error",
             ],
             &["promote", "HEAD", "--commit", "main"],
-            &["delete", "HEAD", "--reason", "superseded"],
+            &[
+                "delete",
+                "HEAD",
+                "--reason",
+                "superseded",
+                "--resolves",
+                "01JFG7TAC1D2E3F4G5H6J7K8M9",
+            ],
             &["log", "--conflicts", "-n", "10"],
             &["show", "HEAD"],
             &["why", "HEAD"],

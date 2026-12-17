@@ -1,6 +1,6 @@
 # 0014. Pin refs point directly at trees; remote ledger tracked outside refs/ledger
 
-- Status: Proposed (made by the agent during scaffolding; awaiting confirmation)
+- Status: Accepted
 - Date: 2026-12-17
 
 ## Context
@@ -10,4 +10,4 @@ ADR 0008 pins candidate trees with `refs/ledger/c/<tree>` but doesn't say what t
 `refs/ledger/c/<tree>` points at the tree object itself, with no wrapper commit. The fetched remote ledger goes to `refs/ledger-remotes/<remote>/main`, which is outside `refs/ledger/` (so it isn't pushed) and outside `refs/remotes/` (so jj doesn't import it as a bookmark).
 
 ## Consequences
-Simple and content-named. Some hosts might reject non-commit refs; if so, fall back to a parentless commit wrapping the tree (open question in the spec).
+Simple and content-named. Some hosts might reject non-commit refs. This must be tested against the real remote (GitHub) when `sync` is implemented; if it is rejected, a new ADR switches to a parentless commit wrapping the tree.

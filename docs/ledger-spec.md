@@ -76,8 +76,16 @@ A check result about a recorded candidate.
 {"v":1,"id":"01JFG7S9C1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:43:05Z","machine":"atelier-laptop","op":"attest","tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","check":"cargo-test","outcome":"pass","meta":{"log":{"blob":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"}}}
 ```
 
-Fields: `tree`, `check` (free-form name), `outcome` (`pass` \| `fail`), `meta?`.
-Detail beyond pass or fail goes in `meta`.
+Fields: `tree`, `check` (free-form name), `outcome`, `meta?`. The outcome is one of:
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `pass`  | the check ran and the candidate passed it |
+| `fail`  | the check ran and the candidate failed it |
+| `skip`  | the check was deliberately not run (e.g. not applicable) |
+| `error` | the check could not run or crashed; says nothing about the candidate |
+
+Anything finer-grained (flaky, scores, durations) goes in `meta`.
 
 ### promote
 
@@ -88,7 +96,7 @@ from `tree`, for example after a rebase onto main.
 {"v":1,"id":"01JFG7TAC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:50:00Z","machine":"atelier-laptop","op":"promote","tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","commit":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","meta":{"bookmark":"main"}}
 ```
 
-Fields: `tree`, `commit`, `meta?`.
+Fields: `tree`, `commit`, `resolves?` (see §4), `meta?`.
 
 ### delete
 
@@ -98,7 +106,13 @@ A tombstone. The events about the candidate stay forever; `gc` drops the pin ref
 {"v":1,"id":"01JFG7VBC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:52:30Z","machine":"desktop","op":"delete","tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","reason":"superseded"}
 ```
 
-Fields: `tree`, `reason?`, `meta?`.
+Fields: `tree`, `reason?`, `resolves?` (see §4), `meta?`.
+
+The same delete, written to settle a conflict with the promote above:
+
+```jsonl
+{"v":1,"id":"01JFG7WCC1D2E3F4G5H6J7K8M9","at":"2026-12-17T17:05:00Z","machine":"desktop","op":"delete","tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","reason":"bad merge","resolves":["01JFG7TAC1D2E3F4G5H6J7K8M9"]}
+```
 
 ### Rules
 
@@ -108,20 +122,30 @@ Fields: `tree`, `reason?`, `meta?`.
   event.
 - Adding an op or a field, or changing the meaning of one, needs a new schema
   version and an ADR. Readers must keep accepting v1.
+- Exception: until the first real event is written (the ledger isn't
+  implemented yet), v1 may still change in place, through an ADR. ADRs 0017
+  and 0018 did this.
 
 ## 4. Derived state
 
 A candidate's state is computed, never stored:
 
-- `recorded`: at least one `record` event.
-- `promoted` / `deleted`: has a `promote` / `delete` event.
-- **conflict**: has a `promote` from one machine and a `delete` from another.
+- `recorded`: at least one `record` event and no effective decision.
+- To find the **effective decisions** for a tree, take its `promote` and
+  `delete` events and then [0017]:
+  1. drop every event whose id appears in the `resolves` of another event for
+     the same tree;
+  2. for each machine, keep only the last remaining decision in that machine's
+     file order. A later decision supersedes an earlier one; `at` is not used.
+- `promoted` / `deleted`: every effective decision is a `promote` / `delete`.
+- **conflict**: the effective decisions include both a `promote` and a
+  `delete`, which after step 2 means they come from different machines.
   `status` and `log` report it, and `log --conflicts` lists only these
-  candidates. It is never resolved automatically [0012]. The user settles it
-  by writing a new event; how that event clears the conflict is an open
-  question (§9).
-- Within a single machine's file, a later decision supersedes an earlier one
-  (file order, not `at`).
+  candidates. It is never resolved automatically [0012]. Someone settles it by
+  writing a `promote` or `delete` with `--resolves <id>` for each opposing
+  event. If two machines settle it in opposite ways, it is still a conflict.
+- `--resolves` must name `promote`/`delete` events for the same tree; anything
+  else is rejected at write time.
 
 ## 5. Layout
 
@@ -179,7 +203,8 @@ The orchestrator triggers sync, not hooks. All ref updates are compare-and-swap
    truncate `pending.jsonl`. With `--offline`, stop here.
 2. **Fetch** `refs/ledger/main` from R into `refs/ledger-remotes/R/main`, and
    fetch `refs/ledger/c/*` into `refs/ledger/c/*` (pins are content-named, so a
-   name never changes target).
+   name never changes target). Never prune: that would delete local pins that
+   haven't been pushed yet.
 3. **Merge.**
    - If the remote is missing or is an ancestor of local, there is nothing to merge.
    - If local is an ancestor of the remote, fast-forward.
@@ -190,9 +215,20 @@ The orchestrator triggers sync, not hooks. All ref updates are compare-and-swap
        file that local has, keep local's copy.
      - `blobs/` is the union.
    - CAS-update `refs/ledger/main`.
-4. **Push** `refs/ledger/main` and `refs/ledger/c/*` to R, without force. If the
-   push is rejected, go back to step 2 (at most 3 times), then fail.
+4. **Push** to R, without force, in a single `git push`:
+   - `refs/ledger/main`;
+   - a pin `refs/ledger/c/<tree>` for every local pin whose candidate is **not**
+     `deleted` (so a machine that hasn't run `gc` yet can't re-create a pin
+     that was deleted remotely);
+   - a deletion `:refs/ledger/c/<tree>` for every remote pin whose candidate is
+     `deleted` [0015].
+   If the push is rejected, go back to step 2 (at most 3 times), then fail.
 5. Rebuild or refresh the cache, and report conflicts.
+
+**Transport** [0016]: steps 2 and 4 shell out to `git fetch` / `git push`
+(`git --git-dir <dir>`, explicit refspecs, never `--force`, never `--prune`), so
+the user's remotes, credential helpers and SSH config apply unchanged. All
+object and ref writing outside the transport uses gix. `git` must be on `PATH`.
 
 The order of code pushes and ledger pushes does not matter. The orchestrator
 syncs the ledger first.
@@ -209,30 +245,27 @@ or `k=@@text` (a literal value starting with `@`).
 |---------|-------------------|--------|
 | `init` | `--machine <ID>` | `init` event, `machine-id` |
 | `record` | `CANDIDATE [--change-id S] [--group S] [--meta ..]` | `record` event, pin ref |
-| `attest` | `CANDIDATE --check NAME --outcome pass\|fail [--meta ..]` | `attest` event |
-| `promote` | `CANDIDATE [--commit REV] [--meta ..]` (without `--commit`, CANDIDATE must be a commit) | `promote` event |
-| `delete` | `CANDIDATE [--reason S] [--meta ..]` | `delete` event |
+| `attest` | `CANDIDATE --check NAME --outcome pass\|fail\|skip\|error [--meta ..]` | `attest` event |
+| `promote` | `CANDIDATE [--commit REV] [--resolves ID ..] [--meta ..]` (without `--commit`, CANDIDATE must be a commit) | `promote` event |
+| `delete` | `CANDIDATE [--reason S] [--resolves ID ..] [--meta ..]` | `delete` event |
 | `log` | `[--candidate C] [--group G] [--machine M] [--conflicts] [-n N]` | — |
 | `show` | `CANDIDATE` (all events, current state, blob ids) | — |
 | `why` | `COMMIT` (promote events with this commit, else candidates with its tree) | — |
 | `status` | `[--group G]` (pending count, last sync, conflicts, counts per state) | — |
 | `sync` | `[--remote R] [--offline]` | ledger commit, refs |
-| `gc` | `[--dry-run]` (drop `refs/ledger/c/<tree>` for deleted candidates, except those in conflict) | refs |
+| `gc` | `[--dry-run]` (drop local `refs/ledger/c/<tree>` for `deleted` candidates; conflicted ones are left alone; the next `sync` deletes them remotely) | refs |
 
 The read commands work from the cache, which is refreshed on open, plus
 `pending.jsonl`.
 
 ## 9. Open questions
 
-- **Remote pin deletion.** Should `gc` also delete `refs/ledger/c/<tree>` on the
-  remote (push with an explicit delete), or should another machine's sync
-  quietly re-fetch it?
-- **Pins as tree refs.** Some hosts may reject refs that point at trees. If one
-  does, fall back to a parentless commit that wraps the tree.
-- **Fetch and push transport.** gix's push support may be incomplete. The
-  likely approach is to shell out to `git fetch` / `git push` for the transport
-  and keep everything else in gix.
-- **Clearing a conflict.** Is it a new `promote`/`delete` that names the
-  conflicting event ids, or a dedicated op (which would need v2)?
+- **Pins as tree refs (to verify).** [0014] keeps pins pointing at trees. When
+  `sync` is implemented, test a push to the real remote (GitHub). If it is
+  rejected, switch to a parentless commit that wraps the tree, with an ADR
+  superseding 0014.
 - **Blob retention.** Blobs of deleted candidates stay in `blobs/` forever.
   Is that acceptable at this scale?
+- **Un-deleting.** If a `deleted` candidate is later promoted through
+  `--resolves`, its pin may already be gone and its tree pruned. For now:
+  record it again from a commit that still has the tree.

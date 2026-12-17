@@ -57,13 +57,13 @@ events (with group and meta), the attestations, and who promoted it.
 
 - **ledger ↔ jj:** the ledger reads git objects and refs only. It never calls
   jj. The jj change id comes in as an argument.
-- **ledger ↔ git:** it uses `gix` for objects and refs. Fetch and push may
-  shell out to `git` (open question in the spec).
+- **ledger ↔ git:** it uses `gix` for objects and refs. Fetch and push shell
+  out to `git fetch` / `git push`, so existing credentials apply [ADR 0016].
 - **No hooks:** jj doesn't run git hooks, so nothing relies on them. Sync is
   explicit [ADR 0011].
 - **Multi-machine:** each machine writes only its own `events/<machine>.jsonl`,
-  so merges are trivial. Contradictory decisions are surfaced, not resolved
-  [ADR 0012].
+  so merges are trivial. Contradictory decisions are surfaced, not resolved,
+  until someone writes an explicit `--resolves` [ADR 0012, 0017].
 
 ## Components
 

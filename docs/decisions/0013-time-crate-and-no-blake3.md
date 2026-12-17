@@ -1,6 +1,6 @@
 # 0013. Use `time` for timestamps; no blake3
 
-- Status: Proposed (made by the agent during scaffolding; awaiting confirmation)
+- Status: Accepted
 - Date: 2026-12-17
 
 ## Context

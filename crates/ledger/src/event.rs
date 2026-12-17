@@ -212,8 +212,14 @@ pub struct Attest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    /// The check ran and succeeded.
     Pass,
+    /// The check ran and the candidate failed it.
     Fail,
+    /// The check was deliberately not run (e.g. not applicable).
+    Skip,
+    /// The check could not run or crashed; says nothing about the candidate.
+    Error,
 }
 
 /// The candidate landed in the code store as `commit`.
@@ -222,6 +228,9 @@ pub enum Outcome {
 pub struct Promote {
     pub tree: Oid,
     pub commit: Oid,
+    /// Ids of conflicting promote/delete events this event settles (ADR 0017).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolves: Vec<Ulid>,
     #[serde(default, skip_serializing_if = "Meta::is_empty")]
     pub meta: Meta,
 }
@@ -232,6 +241,9 @@ pub struct Delete {
     pub tree: Oid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Ids of conflicting promote/delete events this event settles (ADR 0017).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolves: Vec<Ulid>,
     #[serde(default, skip_serializing_if = "Meta::is_empty")]
     pub meta: Meta,
 }
@@ -347,6 +359,7 @@ mod tests {
                 Op::Promote(Promote {
                     tree: oid(TREE),
                     commit: oid(COMMIT),
+                    resolves: Vec::new(),
                     meta: Meta::new(),
                 }),
             ),
@@ -357,17 +370,32 @@ mod tests {
     fn delete_roundtrip() {
         roundtrip(
             &format!(
-                r#"{{"v":1,"id":"01JFG7VBC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"delete","tree":"{TREE}","reason":"superseded"}}"#
+                r#"{{"v":1,"id":"01JFG7VBC1D2E3F4G5H6J7K8M9","at":"2026-12-17T16:40:00Z","machine":"atelier-laptop","op":"delete","tree":"{TREE}","reason":"superseded","resolves":["01JFG7TAC1D2E3F4G5H6J7K8M9"]}}"#
             ),
             env(
                 "01JFG7VBC1D2E3F4G5H6J7K8M9",
                 Op::Delete(Delete {
                     tree: oid(TREE),
                     reason: Some("superseded".into()),
+                    resolves: vec![Ulid::from_string("01JFG7TAC1D2E3F4G5H6J7K8M9").unwrap()],
                     meta: Meta::new(),
                 }),
             ),
         );
+    }
+
+    #[test]
+    fn outcome_values() {
+        for (o, s) in [
+            (Outcome::Pass, r#""pass""#),
+            (Outcome::Fail, r#""fail""#),
+            (Outcome::Skip, r#""skip""#),
+            (Outcome::Error, r#""error""#),
+        ] {
+            assert_eq!(serde_json::to_string(&o).unwrap(), s);
+            assert_eq!(serde_json::from_str::<Outcome>(s).unwrap(), o);
+        }
+        assert!(serde_json::from_str::<Outcome>(r#""flaky""#).is_err());
     }
 
     #[test]

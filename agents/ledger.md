@@ -19,12 +19,15 @@ together, in the same change.
    "in progress". Provenance goes in opaque `meta`, grouping in `group`.
 5. **Keyed by tree id.** Candidates are identified by git tree id only.
    `change_id` and `commit` are data, never keys.
-6. **CAS ref updates.** Every write to `refs/ledger/*` goes through gix with the
-   expected old value. Never force, never `git update-ref` from a shell.
+6. **CAS ref updates.** Every local write to `refs/ledger/*` goes through gix
+   with the expected old value. Never `git update-ref` from a shell. The only
+   subprocesses are `git fetch` / `git push` for transport (ADR 0016), with
+   explicit refspecs and never `--force` or `--prune`.
 7. **The cache is disposable.** Everything must still work after deleting
    `cache.db`. No fact may exist only in SQLite. The cache is never synced.
 8. **Conflicts are reported, not resolved.** Promote vs delete across machines
-   shows up in `status` and `log`. No code may pick a winner.
+   shows up in `status` and `log`. No code may pick a winner. Only an
+   explicit `resolves` clears it; follow the effective-decision rule in spec §4.
 9. **No hooks, no orchestration.** The ledger never calls jj, never schedules
    anything, and never relies on git hooks.
 10. **Blobs are git blobs.** A `meta` file is a git blob id, kept reachable under

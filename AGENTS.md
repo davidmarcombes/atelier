@@ -16,6 +16,8 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
+| `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
+| `deny.toml`           | dependency policy: advisories, licenses, sources      |
 
 ## Routing: read before you start
 

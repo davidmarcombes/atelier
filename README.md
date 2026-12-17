@@ -28,6 +28,9 @@ AGENTS.md / CLAUDE.md   instructions for coding agents (CLAUDE.md just imports A
 agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 docs/                   architecture, ledger spec (draft), ADRs
+scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
+deny.toml               cargo-deny policy (advisories, licenses, sources)
+.github/workflows/      CI: runs scripts/check.sh on Linux and Windows
 ```
 
 ## Build
@@ -50,6 +53,9 @@ scripts/check.sh --fast   # same, but unit tests only
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
+The lint policy is in the root `Cargo.toml`, the dependency policy in
+`deny.toml`; the reasons are in
+[ADR 0024](docs/decisions/0024-standard-rust-tooling.md).
 
 Version control uses [jj](https://jj-vcs.github.io/jj/), colocated with git.
 See `agents/jj.md`.

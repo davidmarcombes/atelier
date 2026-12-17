@@ -8,7 +8,7 @@ The gates were fmt, clippy (default lints) and tests. Nothing checked dependency
 
 ## Decision
 - Lints live in the root `Cargo.toml` `[workspace.lints]`: `clippy::pedantic` as the baseline, plus `unwrap_used`, `dbg_macro`, `todo`, `unimplemented`, `str_to_string`, `semicolon_if_nothing_returned`, and some rustc lints (`unsafe_code` forbidden). Allowed: `missing_errors_doc`, `must_use_candidate`, `module_name_repetitions` (noise for a CLI crate) and `assert_is_empty` (its rewrite reads worse).
-- `cargo deny` with `deny.toml`: RustSEC advisories, crates.io only, no wildcards, permissive licenses only, plus per-crate exceptions that each give a reason (first one: `uluru`, MPL-2.0, pulled in by gix). Duplicate versions warn and don't fail.
+- `cargo deny` with `deny.toml`: RustSEC advisories, crates.io only, no wildcards, permissive licenses only, plus per-crate exceptions that each give a reason (first one: `uluru`, MPL-2.0, pulled in by gix). Duplicate versions warn and don't fail. The allow-list is a policy, not an inventory, so allowed licenses no dependency uses are not reported.
 - `cargo machete` for unused dependencies.
 - rustdoc with `-D warnings`.
 - `scripts/check.sh` is the single entry point (`--fast` runs unit tests only). CI (GitHub Actions, Linux and Windows) runs the same script.

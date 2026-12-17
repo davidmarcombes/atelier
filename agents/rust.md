@@ -12,9 +12,9 @@
 - `cargo fmt --all` before every gate run. Default rustfmt settings; don't add
   a `rustfmt.toml`.
 - Lint policy lives in root `Cargo.toml` `[workspace.lints]`: `clippy::pedantic`
-  plus a few extras, three pedantic lints allowed. Clippy must be clean with
-  `-D warnings`. Fix the code; an `#[allow]` needs a comment saying why, on
-  the narrowest item. Changing the policy itself is an ADR.
+  plus a few extras, four pedantic lints allowed (ADR 0024). Clippy must be
+  clean with `-D warnings`. Fix the code; an `#[allow]` needs a comment saying
+  why, on the narrowest item. Changing the policy itself needs an ADR.
 - `unwrap`/`expect` are allowed only in tests (`#[allow(clippy::unwrap_used)]`
   on the test module). In other code, propagate errors.
 - Prefer small, named types (`Oid`, `MachineId`) to bare `String`s at module
@@ -56,7 +56,8 @@ time ulid`. Before adding one:
 4. Run `cargo tree -d` and mention any new duplicate versions.
 5. `cargo deny check` (licenses, advisories, sources; policy in `deny.toml`)
    and `cargo machete` (unused deps) must pass. Don't widen the license
-   allow-list without stating why.
+   allow-list without stating why; prefer a per-crate `exceptions` entry
+   with a comment (ADR 0024).
 
 Rejected so far: `chrono` (use `time`), `blake3` (git blob ids suffice). See ADR 0013.
 No async runtime without an ADR. Test-only crates such as `tempfile` go in

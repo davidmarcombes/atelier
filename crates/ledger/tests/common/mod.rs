@@ -43,6 +43,15 @@ impl Run {
 impl World {
     /// A fresh world named after the test; any leftover from a previous run is wiped.
     pub fn new(name: &str) -> World {
+        Self::with_format(name, "sha1")
+    }
+
+    /// Like [`World::new`], with a SHA-256 remote (clones inherit the format).
+    pub fn sha256(name: &str) -> World {
+        Self::with_format(name, "sha256")
+    }
+
+    fn with_format(name: &str, format: &str) -> World {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("ledger-it")
             .join(name);
@@ -58,6 +67,7 @@ impl World {
                 "--quiet",
                 "--bare",
                 "--initial-branch=main",
+                &format!("--object-format={format}"),
                 "remote.git",
             ],
         );

@@ -373,14 +373,42 @@ impl Store {
             .collect())
     }
 
-    /// Create `refs/ledger/c/<tree>`; fine if it already points at `tree`.
+    /// Create `refs/ledger/c/<tree>` pointing at the pin commit for `tree`
+    /// (see [`Store::pin_commit`]); fine if it already does.
     pub fn pin(&self, tree: &Oid) -> Result<()> {
         let name = pin_ref(tree);
+        let commit = self.pin_commit(tree)?;
         match self.ref_id(&name)? {
-            Some(existing) if existing == *tree => Ok(()),
+            Some(existing) if existing == commit => Ok(()),
             Some(_) => Err(Error::PinMismatch(tree.clone())),
-            None => self.update_ref(&name, tree, None, "ledger: pin candidate"),
+            None => self.update_ref(&name, &commit, None, "ledger: pin candidate"),
         }
+    }
+
+    /// The parentless commit wrapping `tree` that pins point at (ADR 0023).
+    /// Deterministic (fixed identity, time 0, fixed message), so every machine
+    /// writes the same commit for the same tree and pin refs never conflict.
+    /// Hosts like GitHub reject refs that point directly at trees.
+    pub fn pin_commit(&self, tree: &Oid) -> Result<Oid> {
+        let sig = gix::actor::Signature {
+            name: "ledger".into(),
+            email: "pin@ledger.invalid".into(),
+            time: gix::date::Time::new(0, 0),
+        };
+        let commit = gix::objs::Commit {
+            tree: tree.to_gix(),
+            parents: Default::default(),
+            author: sig.clone(),
+            committer: sig,
+            encoding: None,
+            message: format!("ledger: pin {tree}\n").into(),
+            extra_headers: Vec::new(),
+        };
+        let id = self
+            .repo
+            .write_object(&commit)
+            .ctx(|| format!("writing pin commit for {tree}"))?;
+        Ok(Oid::from(id))
     }
 
     /// Drop `refs/ledger/c/<tree>` if present. Returns whether it existed.

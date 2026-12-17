@@ -164,7 +164,7 @@ A candidate's state is computed, never stored:
 | Ref                                   | Points to                                         |
 |---------------------------------------|---------------------------------------------------|
 | `refs/ledger/main`                    | ledger commit (orphan history, never checked out) [0005] |
-| `refs/ledger/c/<tree>`                | the candidate **tree object** itself (pin) [0008, 0014] |
+| `refs/ledger/c/<tree>`                | deterministic parentless commit wrapping the tree (pin) [0008, 0023] |
 | `refs/ledger-remotes/<remote>/main`   | last fetched remote ledger; local only, never pushed [0014] |
 
 ### Ledger tree (the tree of `refs/ledger/main`)
@@ -184,8 +184,11 @@ blobs/<oid[0..2]>/<oid>       # every blob referenced from meta [0007]
 3. For each `--meta k=@path`, write the file as a git blob and use `{"blob": oid}`.
    Until the next sync, the blob is loose and unreferenced, so sync soon
    (git prunes unreachable objects after about 2 weeks).
-4. For `record`, create `refs/ledger/c/<tree>`, failing if it already exists
-   and points elsewhere.
+4. For `record`, create `refs/ledger/c/<tree>` pointing at the tree's pin
+   commit, failing if the ref exists and points elsewhere. The pin commit is
+   parentless, has the candidate tree, author and committer
+   `ledger <pin@ledger.invalid>` at `0 +0000`, and message `ledger: pin <tree>\n`,
+   so every machine writes the same commit for the same tree [0023].
 5. Append one line to `pending.jsonl` with a single write, then release `lock`.
 
 `init --machine <id>` first fetches `refs/ledger/main` from `--remote` (default
@@ -294,10 +297,6 @@ user, and their messages say what they did (`ledger: fold N event(s) from M`,
 
 ## 9. Open questions
 
-- **Pins as tree refs (to verify).** [0014] keeps pins pointing at trees. When
-  `sync` is used against the real remote (GitHub), check that the pins push. If it is
-  rejected, switch to a parentless commit that wraps the tree, with an ADR
-  superseding 0014.
 - **Blob retention.** Blobs of deleted candidates stay in `blobs/` forever.
   Is that acceptable at this scale?
 - **Un-deleting.** If a `deleted` candidate is later promoted through

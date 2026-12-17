@@ -131,7 +131,17 @@ fn record_pins_tree_and_stores_meta_blob() {
     assert_eq!(ev["meta"]["handle"], "@me");
     let blob = ev["meta"]["prompt"]["blob"].as_str().unwrap();
     assert_eq!(a.git(&["cat-file", "-p", blob]), "do the thing\n");
-    assert_eq!(a.rev(&format!("refs/ledger/c/{tree}")), tree);
+    // The pin is a parentless commit wrapping the tree (ADR 0023).
+    let pin = format!("refs/ledger/c/{tree}");
+    assert_eq!(a.git(&["cat-file", "-t", &pin]).trim(), "commit");
+    assert_eq!(a.rev(&format!("{pin}^{{tree}}")), tree);
+    assert!(
+        a.git(&["rev-list", "--parents", "-n1", &pin])
+            .trim()
+            .split(' ')
+            .count()
+            == 1
+    );
 }
 
 #[test]
@@ -685,4 +695,71 @@ fn writers_time_out_when_the_lock_is_held() {
 
     drop(held);
     a.ok(&["record", "HEAD"]);
+}
+
+// ---- SHA-256 repositories (ADR 0022) ---------------------------------------------------------
+
+#[test]
+fn sha256_repositories_work_end_to_end() {
+    let w = World::sha256("sha256");
+    let a = w.clone("a");
+    let b = w.clone("b");
+    assert_eq!(
+        a.git(&["rev-parse", "--show-object-format"]).trim(),
+        "sha256"
+    );
+    a.init("alpha");
+    b.init("beta");
+    let prompt = a.dir.join("..").join("p256.md");
+    std::fs::write(&prompt, "p\n").unwrap();
+    let rec = a.ok(&[
+        "record",
+        "HEAD",
+        "--meta",
+        &format!("prompt=@{}", prompt.display()),
+    ]);
+    let tree = a.tree("HEAD");
+    assert_eq!(tree.len(), 64);
+    assert_eq!(rec["event"]["tree"], tree.as_str());
+    assert_eq!(
+        rec["event"]["meta"]["prompt"]["blob"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    a.ok(&["attest", "HEAD", "--check", "t", "--outcome", "pass"]);
+    a.ok(&["sync"]);
+    assert!(w.remote_has_ref(&format!("refs/ledger/c/{tree}")));
+
+    let s = b.ok(&["sync"]);
+    assert_eq!(s["merge"], "merge");
+    assert_eq!(b.ok(&["show", &tree])["state"], "recorded");
+    b.ok(&["promote", "HEAD"]);
+    assert_eq!(b.ok(&["why", "HEAD"])["via"], "promote");
+    b.ok(&["delete", "HEAD"]);
+    assert_eq!(b.ok(&["sync"])["pins_deleted_remotely"], 1);
+    assert!(!w.remote_has_ref(&format!("refs/ledger/c/{tree}")));
+    assert_eq!(ids(&b.ok(&["gc"])["dropped"]), std::slice::from_ref(&tree));
+}
+
+#[test]
+fn pin_commits_are_identical_across_machines() {
+    // Both machines pin the same tree independently; their pin refs must
+    // agree, or the non-force fetch/push of refs/ledger/c/* would fail.
+    let w = World::new("pin_determinism");
+    let a = w.clone("a");
+    let b = w.clone("b");
+    a.init("alpha");
+    b.init("beta");
+    let tree = a.tree("HEAD");
+    a.ok(&["record", "HEAD"]);
+    b.ok(&["record", "HEAD"]);
+    let pin = format!("refs/ledger/c/{tree}");
+    assert_eq!(a.rev(&pin), b.rev(&pin));
+    a.ok(&["sync"]);
+    b.ok(&["sync"]);
+    a.ok(&["sync"]);
+    assert_eq!(a.rev(&pin), b.rev(&pin));
+    assert!(w.remote_has_ref(&pin));
 }

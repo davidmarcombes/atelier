@@ -34,6 +34,9 @@ together, in the same change.
     `blobs/<oid[0..2]>/<oid>` in the ledger tree.
 11. **Canonical serialization.** The field order and omission rules of §3 in
     the spec are fixed. `event.rs` tests and the spec-example test enforce them.
+12. **Pins are deterministic commits.** Never change `Store::pin_commit`'s
+    format: every pin id depends on it (ADR 0023). Both SHA-1 and SHA-256 repos
+    must keep working (ADR 0022).
 
 ## Module map
 

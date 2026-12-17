@@ -1,6 +1,6 @@
 # 0014. Pin refs point directly at trees; remote ledger tracked outside refs/ledger
 
-- Status: Accepted
+- Status: Superseded by 0023 (pin target only; the refs/ledger-remotes/ namespace still holds)
 - Date: 2026-12-17
 
 ## Context

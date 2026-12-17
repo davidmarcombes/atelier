@@ -3,14 +3,14 @@
 This repo is **colocated**: `.jj/` and `.git/` share one object store. Use jj for
 every write. Use git only for read-only inspection.
 
-Tested with **jj 0.48.0** and **git 2.36.1.windows.1** (Windows 10). If your
+Tested with **jj 0.48.0** and **git 2.56.1.windows.2** (Windows 10). If your
 versions differ and a command below fails, report the failure. Don't improvise
 around it.
 
-**Known blocker:** in a colocated repo, `jj workspace add` creates a git
-worktree and needs **git ≥ 2.42**. With git 2.36 it fails with "Git does not
-recognize required option: orphan". If you hit this, stop and report it; don't
-work around it with non-colocated workspaces.
+**Requirement:** in a colocated repo, `jj workspace add` creates a git worktree
+and needs **git ≥ 2.42** (older git fails with "Git does not recognize required
+option: orphan"). Always pass `-r`: without it the new workspace starts from
+the root commit, i.e. an empty tree.
 
 ## One-time setup per clone (not versioned; check with `jj config list --repo`)
 
@@ -43,7 +43,7 @@ jj commit -m "Summary"                 # = describe @ + new
 jj squash                              # fold @ into its parent
 jj restore <path>                      # discard your edits to <path> in @
 jj file untrack <path>                 # after adding <path> to .gitignore
-jj workspace add ../atelier-<task> --name <task>   # isolated trial workspace
+jj workspace add ../atelier-<task> --name <task> -r main   # trial workspace on main
 jj workspace list
 jj workspace forget <task>             # then delete the directory
 jj log -r @ --no-graph -T commit_id    # commit id of @ (for `ledger record`)

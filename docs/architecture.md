@@ -35,7 +35,7 @@ deliberately promotes it.
 
 ## Typical flow
 
-1. The orchestrator runs `jj workspace add ../atelier-try-17` and starts an agent there.
+1. The orchestrator runs `jj workspace add ../atelier-try-17 -r main` and starts an agent there.
 2. When the agent stops, the orchestrator reads the commit with
    `jj log -r @ --no-graph -T commit_id` and calls
    `ledger record <commit> --change-id <id> --group <task> --meta model=… --meta prompt=@prompt.md`.

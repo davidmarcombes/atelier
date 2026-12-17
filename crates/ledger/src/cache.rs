@@ -36,6 +36,12 @@ impl Cache {
     }
 
     fn try_open(path: &Path) -> Result<Cache> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| crate::Error::Io {
+                what: format!("creating {}", dir.display()),
+                source,
+            })?;
+        }
         let conn = Connection::open(path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",

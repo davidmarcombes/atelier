@@ -62,5 +62,6 @@ No async runtime without an ADR. Test-only crates such as `tempfile` go in
 - Unit tests live next to the code (`mod tests`).
 - Every serde type that's persisted needs a round-trip test against a literal
   JSON string.
-- Tests that need a git repo create a fresh one in a temp dir. Never use this
-  repo's `.git`.
+- Tests that need git repos go in `crates/ledger/tests/` and use the harness
+  in `tests/common/mod.rs` (`World::new`, `world.clone`, `clone.ok/err`). Never
+  use this repo's `.git`. No temp-dir crate: use `CARGO_TARGET_TMPDIR`.

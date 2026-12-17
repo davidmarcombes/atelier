@@ -55,12 +55,11 @@ together, in the same change.
   `cli.rs`.
 - **the ref or file layout, or the sync steps:** update §5–§7 and write an ADR.
 
-## Trying it by hand
+## Tests
 
-Use a throwaway repo outside this one, never this repo's `.git`:
-
-```sh
-git init "$TMP/ledger-play" && cd "$TMP/ledger-play"
-git commit --allow-empty -m root
-cargo run -q --manifest-path <atelier>/Cargo.toml -p ledger -- --json status
-```
+- Pure logic (`event`, `state`, path helpers): unit tests in the module.
+- Anything touching git, files or sync: an end-to-end test in
+  `tests/ledger_cli.rs` using `common::World` (bare remote + clones, real
+  binary, isolated git config). One `World::new("<unique name>")` per test.
+- Every new verb, flag, error path or spec rule needs a test in the same change.
+- Run only these: `cargo test -p ledger --test ledger_cli` (about 45 s on Windows).

@@ -7,6 +7,11 @@ Tested with **jj 0.48.0** and **git 2.36.1.windows.1** (Windows 10). If your
 versions differ and a command below fails, report the failure. Don't improvise
 around it.
 
+**Known blocker:** in a colocated repo, `jj workspace add` creates a git
+worktree and needs **git ≥ 2.42**. With git 2.36 it fails with "Git does not
+recognize required option: orphan". If you hit this, stop and report it; don't
+work around it with non-colocated workspaces.
+
 ## One-time setup per clone (not versioned; check with `jj config list --repo`)
 
 ```sh

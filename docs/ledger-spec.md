@@ -1,9 +1,9 @@
 # Ledger specification — DRAFT
 
-Status: **DRAFT**, schema v1. Nothing here is implemented yet except the event
-types in `crates/ledger/src/event.rs`. Every line inside a `jsonl` code block of
-this file is parsed and re-serialized by a unit test, and the output must match
-byte for byte, so keep the examples canonical.
+Status: **DRAFT**, schema v1. Implemented in `crates/ledger` (all commands).
+Every line inside a `jsonl` code block of this file is parsed and
+re-serialized by a unit test, and the output must match byte for byte, so keep
+the examples canonical.
 
 The decisions behind this spec are in `docs/decisions/` (ADR numbers in brackets).
 
@@ -175,9 +175,9 @@ blobs/<oid[0..2]>/<oid>       # every blob referenced from meta [0007]
 
 ## 6. Write path (`record`, `attest`, `promote`, `delete`, `init`)
 
-1. Resolve the git dir in this order: `--git-dir` / `LEDGER_GIT_DIR`, then gix
-   discovery from the cwd, then, for a jj secondary workspace that has no
-   `.git`, follow `.jj/repo` to `store/git_target`.
+1. Resolve the git dir: `--git-dir` / `LEDGER_GIT_DIR` if set; otherwise walk up
+   from the cwd and use the nearest `.jj/repo` (followed to `store/git_target`,
+   also through a secondary workspace's `.jj/repo` file) or `.git`, whichever comes first.
 2. Take `lock`.
 3. For each `--meta k=@path`, write the file as a git blob and use `{"blob": oid}`.
    Until the next sync, the blob is loose and unreferenced, so sync soon
@@ -186,15 +186,21 @@ blobs/<oid[0..2]>/<oid>       # every blob referenced from meta [0007]
    and points elsewhere.
 5. Append one line to `pending.jsonl` with a single write, then release `lock`.
 
-`init --machine <id>` writes `machine-id` and appends an `init` event. It fails
+`init --machine <id>` first fetches `refs/ledger/main` from `--remote` (default
+`origin`, skipped if no such remote or with `--offline`). It then writes
+`machine-id` and appends an `init` event. It fails
 if `machine-id` already exists, or if `events/<id>.jsonl` already exists in the
-local or fetched ledger tree. Two clones must never share a machine id.
+local or fetched ledger tree [0019]. Two clones must never share a machine id;
+`sync` also aborts if the remote copy of our file is not a prefix of ours.
 
 ## 7. Sync (`ledger sync [--remote R] [--offline]`) [0006, 0011]
 
 The orchestrator triggers sync, not hooks. All ref updates are compare-and-swap
 (the expected old value is given), and nothing is ever forced.
 
+0. **Check** (online only). Take `lock`, fetch `refs/ledger/main` (as in step 2)
+   and verify that the remote `events/<me>.jsonl` is a prefix of the local one.
+   If it isn't, abort *before* folding (machine id in use elsewhere [0019]).
 1. **Fold.** Take `lock`. Read `pending.jsonl`. Starting from the tree of
    `refs/ledger/main` (or an empty tree), append each pending event to
    `events/<me>.jsonl`, skipping ids already present (this makes fold
@@ -243,7 +249,7 @@ or `k=@@text` (a literal value starting with `@`).
 
 | Command | Arguments / flags | Writes |
 |---------|-------------------|--------|
-| `init` | `--machine <ID>` | `init` event, `machine-id` |
+| `init` | `--machine <ID> [--remote R] [--offline]` | `init` event, `machine-id` |
 | `record` | `CANDIDATE [--change-id S] [--group S] [--meta ..]` | `record` event, pin ref |
 | `attest` | `CANDIDATE --check NAME --outcome pass\|fail\|skip\|error [--meta ..]` | `attest` event |
 | `promote` | `CANDIDATE [--commit REV] [--resolves ID ..] [--meta ..]` (without `--commit`, CANDIDATE must be a commit) | `promote` event |
@@ -258,10 +264,31 @@ or `k=@@text` (a literal value starting with `@`).
 The read commands work from the cache, which is refreshed on open, plus
 `pending.jsonl`.
 
+### JSON output
+
+Fields appear in declaration order. Events keep their canonical §3 form; in
+`log`, `show` and `why` each event also carries `"pending": true|false`.
+
+| Command | Top-level shape |
+|---------|-----------------|
+| `init`, `record`, `attest`, `promote`, `delete` | `{"event": <event>}` |
+| `log` | `{"events": [..], "conflicts": [..]}` (events newest first) |
+| `show` | `{"tree", "state", "recorded", "groups", "commits", "effective", "pinned", "conflict", "events"}` |
+| `why` | `{"commit", "via": "promote"\|"tree"\|null, "candidates": [<show>..]}` |
+| `status` | `{"machine", "group", "pending", "ledger", "remotes", "candidates": {state: n}, "pins", "conflicts"}` |
+| `sync` | `{"machine", "remote", "folded", "before", "after", "merge", "pushed", "pins_fetched", "pins_pushed", "pins_deleted_remotely", "conflicts"}` |
+| `gc` | `{"dry_run", "dropped": [tree..]}` |
+
+A conflict is `{"tree", "promoted_by": [id..], "deleted_by": [id..]}`.
+
+Ledger commits are written as `ledger <machine-id@ledger.invalid>`, not as the
+user, and their messages say what they did (`ledger: fold N event(s) from M`,
+`ledger: merge R into M`). Event `at` is truncated to whole seconds.
+
 ## 9. Open questions
 
 - **Pins as tree refs (to verify).** [0014] keeps pins pointing at trees. When
-  `sync` is implemented, test a push to the real remote (GitHub). If it is
+  `sync` is used against the real remote (GitHub), check that the pins push. If it is
   rejected, switch to a parentless commit that wraps the tree, with an ADR
   superseding 0014.
 - **Blob retention.** Blobs of deleted candidates stay in `blobs/` forever.

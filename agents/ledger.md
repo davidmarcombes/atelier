@@ -41,8 +41,10 @@ together, in the same change.
 |---------|-------------------------------------------------------------|
 | `event` | serde types for schema v1; pure, no I/O                     |
 | `store` | git dir discovery, `pending.jsonl`, lock, pin refs, ledger tree |
-| `cache` | SQLite schema and rebuild-from-JSONL                        |
-| `sync`  | fold, fetch, merge, push, conflict detection                |
+| `cache` | SQLite cache of synced events; rebuilt when `refs/ledger/main` moves |
+| `state` | pure derivation: candidate states, effective decisions, conflicts (§4) |
+| `sync`  | fold, fetch, merge, push; `git` subprocesses only for transport |
+| `commands` | one handler per verb, returning JSON + human output |
 | `cli`   | clap definitions and dispatch; no business logic            |
 
 ## When you change…

@@ -3,8 +3,8 @@
 My personal software workshop: a local-first toolset for running AI coding
 agents on artisan-scale projects.
 
-**Status:** scaffold. The `ledger` crate has its CLI surface and event schema
-in place. Every command returns "not implemented yet".
+**Status:** the `ledger` CLI is implemented (all 11 commands, multi-machine
+sync). Integration tests and the orchestrator are next.
 
 ## The three layers
 

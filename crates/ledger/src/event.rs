@@ -48,6 +48,28 @@ impl Oid {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// First 12 hex chars, for human output.
+    pub fn short(&self) -> &str {
+        &self.0[..12]
+    }
+
+    pub fn to_gix(&self) -> gix::ObjectId {
+        // Validated hex of a supported length, so this cannot fail.
+        gix::ObjectId::from_hex(self.0.as_bytes()).unwrap_or_else(|_| unreachable!())
+    }
+}
+
+impl From<gix::ObjectId> for Oid {
+    fn from(id: gix::ObjectId) -> Oid {
+        Oid(id.to_hex().to_string())
+    }
+}
+
+impl From<gix::Id<'_>> for Oid {
+    fn from(id: gix::Id<'_>) -> Oid {
+        Oid::from(id.detach())
+    }
 }
 
 impl TryFrom<String> for Oid {
@@ -157,6 +179,50 @@ pub struct Event {
 }
 
 impl Event {
+    /// A new v1 event with a fresh id, stamped now (UTC).
+    pub fn new(machine: MachineId, op: Op) -> Event {
+        Event {
+            v: V1,
+            id: Ulid::generate(),
+            // Truncate to whole seconds: keeps lines short and canonical.
+            at: OffsetDateTime::now_utc()
+                .replace_nanosecond(0)
+                .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+            machine,
+            op,
+        }
+    }
+
+    /// Blob ids referenced from `meta`.
+    pub fn blobs(&self) -> impl Iterator<Item = &Oid> {
+        let meta = match &self.op {
+            Op::Init(e) => &e.meta,
+            Op::Record(e) => &e.meta,
+            Op::Attest(e) => &e.meta,
+            Op::Promote(e) => &e.meta,
+            Op::Delete(e) => &e.meta,
+        };
+        meta.values().filter_map(|v| match v {
+            MetaValue::Blob { blob } => Some(blob),
+            MetaValue::Text(_) => None,
+        })
+    }
+
+    pub fn op_name(&self) -> &'static str {
+        match &self.op {
+            Op::Init(_) => "init",
+            Op::Record(_) => "record",
+            Op::Attest(_) => "attest",
+            Op::Promote(_) => "promote",
+            Op::Delete(_) => "delete",
+        }
+    }
+
+    /// One JSONL line, without the trailing newline.
+    pub fn to_line(&self) -> crate::Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
     /// The candidate tree this event is about, if any.
     pub fn tree(&self) -> Option<&Oid> {
         match &self.op {

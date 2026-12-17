@@ -2,22 +2,22 @@
 //!
 //! Records facts about candidates (git trees) as append-only, versioned JSONL
 //! events. It is not an orchestrator. See `docs/ledger-spec.md`.
-//!
-//! Status: scaffold. Only [`event`] is complete; every command returns
-//! [`Error::NotImplemented`].
 
 pub mod cache;
 pub mod cli;
+pub mod commands;
 pub mod event;
+pub mod state;
 pub mod store;
 pub mod sync;
+
+use std::path::PathBuf;
+
+use crate::event::{MachineId, Oid};
 
 /// Library error type. The binary wraps it with `anyhow`.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("`{0}` is not implemented yet")]
-    NotImplemented(&'static str),
-
     #[error("unsupported event schema version {0} (this build reads v1)")]
     UnsupportedVersion(u32),
 
@@ -31,6 +31,118 @@ pub enum Error {
 
     #[error("invalid --meta {0:?}: expected key=value or key=@path")]
     InvalidMeta(String),
+
+    #[error("invalid remote name {0:?}: expected a configured remote name like `origin`")]
+    InvalidRemote(String),
+
+    #[error("no git repository found from {0} (use --git-dir or LEDGER_GIT_DIR)")]
+    NoRepository(PathBuf),
+
+    #[error("ledger is not initialized in this repository; run `ledger init --machine <id>`")]
+    NotInitialized,
+
+    #[error("ledger is already initialized here as machine `{0}`")]
+    AlreadyInitialized(MachineId),
+
+    #[error(
+        "machine id `{0}` is already used in the ledger (events/{0}.jsonl exists); choose another"
+    )]
+    MachineIdInUse(MachineId),
+
+    #[error(
+        "remote events/{0}.jsonl is not a prefix of the local one: machine id `{0}` is used by another clone; sync aborted"
+    )]
+    MachineIdDiverged(MachineId),
+
+    #[error("{0:?} does not resolve to a commit or tree")]
+    NotATree(String),
+
+    #[error("{0:?} does not resolve to a commit")]
+    NotACommit(String),
+
+    #[error("candidate {0} has not been recorded; run `ledger record` first")]
+    UnknownCandidate(Oid),
+
+    #[error("--resolves {id}: {why}")]
+    InvalidResolves { id: String, why: String },
+
+    #[error("pin refs/ledger/c/{0} exists but points elsewhere")]
+    PinMismatch(Oid),
+
+    #[error("blob {0} referenced by a pending event is missing from the object database")]
+    MissingBlob(Oid),
+
+    #[error("{path}:{line}: invalid event: {source}")]
+    CorruptEvent {
+        path: String,
+        line: usize,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("{path}:{line}: event belongs to machine `{found}`, file belongs to `{expected}`")]
+    WrongMachine {
+        path: String,
+        line: usize,
+        expected: MachineId,
+        found: MachineId,
+    },
+
+    #[error("{0} changed concurrently; retry")]
+    Concurrent(String),
+
+    #[error("`{command}` failed ({status}): {stderr}")]
+    GitCommand {
+        command: String,
+        status: String,
+        stderr: String,
+    },
+
+    #[error("push to `{0}` was still rejected after 3 attempts")]
+    PushRejected(String),
+
+    #[error("{what}: {source}")]
+    Git {
+        what: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
+    #[error("{what}: {source}")]
+    Io {
+        what: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("cache: {0}")]
+    Cache(#[from] rusqlite::Error),
+
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Attach a description to gix and io errors.
+pub(crate) trait Context<T> {
+    fn ctx(self, what: impl FnOnce() -> String) -> Result<T>;
+}
+
+impl<T> Context<T> for std::result::Result<T, gix::Error> {
+    fn ctx(self, what: impl FnOnce() -> String) -> Result<T> {
+        self.map_err(|e| Error::Git {
+            what: what(),
+            source: Box::new(e),
+        })
+    }
+}
+
+impl<T> Context<T> for std::io::Result<T> {
+    fn ctx(self, what: impl FnOnce() -> String) -> Result<T> {
+        self.map_err(|source| Error::Io {
+            what: what(),
+            source,
+        })
+    }
+}

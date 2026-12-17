@@ -5,11 +5,10 @@ use ledger::cli::Cli;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let json = cli.json;
-    match run(cli) {
+    match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            if json {
+            if cli.json {
                 println!("{}", serde_json::json!({ "error": format!("{err:#}") }));
             } else {
                 eprintln!("ledger: {err:#}");
@@ -19,7 +18,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
-    cli.run()?;
+fn run(cli: &Cli) -> anyhow::Result<()> {
+    let out = cli.run()?;
+    if cli.json {
+        println!("{}", out.json);
+    } else if !out.human.is_empty() {
+        println!("{}", out.human);
+    }
     Ok(())
 }

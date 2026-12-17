@@ -6,7 +6,9 @@ use std::str::FromStr;
 use clap::{Args, Parser, Subcommand};
 use ulid::Ulid;
 
+use crate::commands::{self, Output};
 use crate::event::{MachineId, Outcome};
+use crate::store::Store;
 use crate::{Error, Result};
 
 #[derive(Debug, Parser)]
@@ -73,9 +75,22 @@ impl Command {
 }
 
 impl Cli {
-    /// Dispatch. Every handler is a stub for now.
-    pub fn run(self) -> Result<()> {
-        Err(Error::NotImplemented(self.command.name()))
+    /// Open the repository and run the command.
+    pub fn run(&self) -> Result<Output> {
+        let store = Store::open(self.git_dir.as_deref())?;
+        match &self.command {
+            Command::Init(a) => commands::init(&store, a),
+            Command::Record(a) => commands::record(&store, a),
+            Command::Attest(a) => commands::attest(&store, a),
+            Command::Promote(a) => commands::promote(&store, a),
+            Command::Delete(a) => commands::delete(&store, a),
+            Command::Log(a) => commands::log(&store, a),
+            Command::Show(a) => commands::show(&store, a),
+            Command::Why(a) => commands::why(&store, a),
+            Command::Status(a) => commands::status(&store, a),
+            Command::Sync(a) => commands::sync(&store, a),
+            Command::Gc(a) => commands::gc(&store, a),
+        }
     }
 }
 
@@ -84,6 +99,13 @@ pub struct InitArgs {
     /// Machine id ([a-z0-9-], 1-64 chars). Not the hostname; choose it.
     #[arg(long)]
     pub machine: MachineId,
+    /// Remote whose ledger is fetched first, to detect a machine id already in use.
+    /// Skipped if no such remote is configured.
+    #[arg(long, default_value = "origin")]
+    pub remote: String,
+    /// Don't fetch; only check ledgers already present locally.
+    #[arg(long)]
+    pub offline: bool,
 }
 
 #[derive(Debug, Args)]
@@ -270,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn every_command_is_a_stub() {
+    fn every_command_parses() {
         let argv: &[&[&str]] = &[
             &["init", "--machine", "atelier-laptop"],
             &[
@@ -310,9 +332,7 @@ mod tests {
         for args in argv {
             let cli = Cli::try_parse_from(std::iter::once("ledger").chain(args.iter().copied()))
                 .unwrap_or_else(|e| panic!("{args:?}: {e}"));
-            let name = cli.command.name();
-            assert_eq!(name, args[0]);
-            assert!(matches!(cli.run(), Err(Error::NotImplemented(n)) if n == name));
+            assert_eq!(cli.command.name(), args[0]);
         }
     }
 

@@ -1,0 +1,49 @@
+# AGENTS.md — atelier
+
+atelier is a personal software workshop: a local-first toolset for running AI
+coding agents on artisan-scale projects. Agents work in cheap, disposable jj
+workspaces (the **trial layer**). A small Rust CLI, `ledger`, records facts
+about the candidate trees they produce (the **factory ledger**). Only clean,
+intentionally promoted states land in git (the **code store**). See
+`docs/architecture.md`.
+
+## Repo map
+
+| Path                  | What                                                  |
+|-----------------------|-------------------------------------------------------|
+| `crates/ledger/`      | the `ledger` CLI and library (the only crate so far)  |
+| `docs/architecture.md`| the three layers and how the parts interact           |
+| `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
+| `docs/decisions/`     | ADRs, one per decision                                |
+| `agents/`             | task-specific instructions (see routing below)        |
+
+## Routing: read before you start
+
+| If you are…                                              | Read first                          |
+|----------------------------------------------------------|-------------------------------------|
+| doing anything (version control, commits, workspaces)   | `agents/jj.md`                      |
+| writing or reviewing Rust                                | `agents/rust.md`                    |
+| changing `crates/ledger/` (events, store, sync, cache, CLI) | `agents/ledger.md` + `agents/rust.md` |
+| about to say a task is done                              | `agents/gates.md`                   |
+| changing behavior, a decision, the spec, or docs         | `agents/docs.md`                    |
+| adding a dependency                                      | `agents/rust.md` (Dependencies)     |
+
+## Universal rules
+
+1. **Use jj, not git**, for version control in this repo. Read-only git
+   plumbing for inspection is fine. Exact commands: `agents/jj.md`.
+2. **Never write to `refs/ledger/*`, `refs/ledger-remotes/*` or
+   `<git-common-dir>/ledger/` by hand.** Only the `ledger` binary writes them.
+   Don't run the ledger against this repository's own `.git` while it's under
+   development; use a scratch repo.
+3. **Run the gates** in `agents/gates.md` before saying a task is done, and
+   report their output (pass or fail, with the relevant lines).
+4. **No new dependency without stating why.** Prefer the existing
+   `[workspace.dependencies]`.
+5. **Keep changes small.** When behavior or a decision changes, update
+   `docs/ledger-spec.md` and add an ADR in the same change.
+6. **Ask before anything irreversible**: abandoning or rewriting changes you
+   didn't create, deleting history, force pushes, pushing at all unless asked,
+   rewriting or deleting refs, deleting files you didn't create.
+7. Put scratch files outside the repo. jj snapshots every file in the working
+   copy automatically.

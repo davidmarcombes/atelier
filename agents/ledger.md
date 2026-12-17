@@ -1,0 +1,61 @@
+# Working on crates/ledger
+
+Read `docs/ledger-spec.md` first. It is the contract. Code and spec change
+together, in the same change.
+
+## Invariants (never break these)
+
+1. **Append-only.** Once an event line is written to `pending.jsonl` or
+   `events/*.jsonl`, never edit, delete, reorder or rewrite it. Corrections
+   are new events.
+2. **Own file only.** A machine appends only to `events/<its-id>.jsonl`. Other
+   machines' files are copied verbatim from the remote during merge, never
+   modified.
+3. **Versioned.** Every event carries `"v": 1`. Readers reject unknown versions
+   (`Error::UnsupportedVersion`); they never guess. A schema change means a new
+   version, an ADR, a spec update and new round-trip tests, and v1 must stay
+   readable.
+4. **Facts, not lifecycle.** No fields or ops for agents, models, runs, or
+   "in progress". Provenance goes in opaque `meta`, grouping in `group`.
+5. **Keyed by tree id.** Candidates are identified by git tree id only.
+   `change_id` and `commit` are data, never keys.
+6. **CAS ref updates.** Every write to `refs/ledger/*` goes through gix with the
+   expected old value. Never force, never `git update-ref` from a shell.
+7. **The cache is disposable.** Everything must still work after deleting
+   `cache.db`. No fact may exist only in SQLite. The cache is never synced.
+8. **Conflicts are reported, not resolved.** Promote vs delete across machines
+   shows up in `status` and `log`. No code may pick a winner.
+9. **No hooks, no orchestration.** The ledger never calls jj, never schedules
+   anything, and never relies on git hooks.
+10. **Blobs are git blobs.** A `meta` file is a git blob id, kept reachable under
+    `blobs/<oid[0..2]>/<oid>` in the ledger tree.
+11. **Canonical serialization.** The field order and omission rules of §3 in
+    the spec are fixed. `event.rs` tests and the spec-example test enforce them.
+
+## Module map
+
+| Module  | Owns                                                        |
+|---------|-------------------------------------------------------------|
+| `event` | serde types for schema v1; pure, no I/O                     |
+| `store` | git dir discovery, `pending.jsonl`, lock, pin refs, ledger tree |
+| `cache` | SQLite schema and rebuild-from-JSONL                        |
+| `sync`  | fold, fetch, merge, push, conflict detection                |
+| `cli`   | clap definitions and dispatch; no business logic            |
+
+## When you change…
+
+- **an event type:** update §3 of the spec and its `jsonl` example, and keep a
+  round-trip test per op. `cargo test -p ledger event::` must pass.
+- **a CLI verb or flag:** update the §8 table and the `every_command_*` test in
+  `cli.rs`.
+- **the ref or file layout, or the sync steps:** update §5–§7 and write an ADR.
+
+## Trying it by hand
+
+Use a throwaway repo outside this one, never this repo's `.git`:
+
+```sh
+git init "$TMP/ledger-play" && cd "$TMP/ledger-play"
+git commit --allow-empty -m root
+cargo run -q --manifest-path <atelier>/Cargo.toml -p ledger -- --json status
+```

@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned stable. Bump deliberately, in its own change, and re-run the gates.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

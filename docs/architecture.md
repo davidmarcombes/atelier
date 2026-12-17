@@ -1,0 +1,75 @@
+# Architecture
+
+atelier separates *trying* from *remembering* from *keeping*.
+
+```
+               ┌──────────────────────────────── orchestrator (planned) ─────────────────────────┐
+               │ creates workspaces, runs agents and checks, decides, promotes, triggers sync     │
+               └───────┬───────────────────────────────┬───────────────────────────────┬──────────┘
+                       │ jj                            │ ledger CLI                    │ jj git push
+                       ▼                               ▼                               ▼
+  1. TRIAL LAYER                       2. FACTORY LEDGER                      3. CODE STORE
+  jj workspaces (colocated)            refs/ledger/main  (JSONL events)       git: main + bookmarks
+  agents thrash, jj undo/abandon       refs/ledger/c/<tree>  (pins)           only promoted states
+                                       .git/ledger/pending.jsonl, cache.db
+                       └──────────────── all in the same git object store ────────────────┘
+```
+
+## Layers
+
+**1. Trial layer: jj.** Each agent attempt runs in its own jj workspace
+(`jj workspace add`). jj snapshots everything automatically, `jj op log` /
+`jj undo` make rollback cheap, and abandoned attempts cost nothing. The repo is
+colocated, so every jj commit is also a git commit in the shared object store.
+
+**2. Factory ledger: `ledger`.** This records facts about **candidates**, which
+are identified by git tree id: "this tree was produced (with this opaque
+provenance)", "this check passed on it", "it landed as commit X", "it was
+dropped". The ledger is append-only and per-machine, and syncs as git objects
+on `refs/ledger/*`. It never decides anything. It has no concept of agents,
+models or runs; those are opaque `--meta`. Spec: `ledger-spec.md`.
+
+**3. Code store: git.** `main` and the other bookmarks, pushed with
+`jj git push`. A state gets here only when someone, human or orchestrator,
+deliberately promotes it.
+
+## Typical flow
+
+1. The orchestrator runs `jj workspace add ../atelier-try-17` and starts an agent there.
+2. When the agent stops, the orchestrator reads the commit with
+   `jj log -r @ --no-graph -T commit_id` and calls
+   `ledger record <commit> --change-id <id> --group <task> --meta model=… --meta prompt=@prompt.md`.
+   The ledger resolves `<commit>^{tree}`, pins it, and appends an event to
+   `pending.jsonl`.
+3. The orchestrator runs the checks and calls `ledger attest <commit> --check cargo-test --outcome pass`.
+4. Once a candidate is chosen, the orchestrator rebases it onto `main` with jj,
+   moves the bookmark, and calls `ledger promote <candidate> --commit <landed>`.
+   It runs `ledger delete` on the losing candidates.
+5. The orchestrator runs `ledger sync`, then `jj git push`. Order doesn't
+   matter, but it syncs the ledger first.
+6. Periodically: `ledger gc` drops the pins of deleted candidates, and
+   `jj workspace forget` cleans up workspaces.
+
+Later, `ledger why <commit>` answers "where did this come from?": the record
+events (with group and meta), the attestations, and who promoted it.
+
+## Boundaries
+
+- **ledger ↔ jj:** the ledger reads git objects and refs only. It never calls
+  jj. The jj change id comes in as an argument.
+- **ledger ↔ git:** it uses `gix` for objects and refs. Fetch and push may
+  shell out to `git` (open question in the spec).
+- **No hooks:** jj doesn't run git hooks, so nothing relies on them. Sync is
+  explicit [ADR 0011].
+- **Multi-machine:** each machine writes only its own `events/<machine>.jsonl`,
+  so merges are trivial. Contradictory decisions are surfaced, not resolved
+  [ADR 0012].
+
+## Components
+
+| Component | Status |
+|-----------|--------|
+| `crates/ledger` | scaffold: CLI surface and schema v1 types |
+| orchestrator | **planned**: drives jj, agents and checks, calls `ledger`, triggers sync |
+
+Nothing else is planned yet. New components get an ADR and an entry here.

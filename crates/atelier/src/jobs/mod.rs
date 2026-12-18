@@ -27,6 +27,12 @@ pub const DEFAULT_WORKSPACES: &str = "../{repo}-ws/{job_id}";
 /// Default base revision.
 pub const DEFAULT_BASE: &str = "main";
 
+/// The repository's directory name: `{repo}` in workspace paths.
+pub fn repo_name(root: &Path) -> String {
+    root.file_name()
+        .map_or_else(|| "repo".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Profiles available in the repository at `root`.
 pub fn harnesses(root: &Path) -> Result<Harnesses> {
     Harnesses::load(Some(root), harness::user_dir().as_deref())
@@ -98,14 +104,21 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
     let template = config
         .workspaces
         .unwrap_or_else(|| DEFAULT_WORKSPACES.to_owned());
-    let repo = root
-        .file_name()
-        .map_or_else(|| "repo".to_owned(), |n| n.to_string_lossy().into_owned());
+    let repo = repo_name(root);
+    h.check_host_root()
+        .map_err(|message| Error::InvalidHarness {
+            name: h.name.clone(),
+            message,
+        })?;
+    let profile_root = h.host_workspace_root(root, &repo);
     let rt = Runtime::open(root)?;
     let model = req.model.clone().unwrap_or_else(|| h.default_model.clone());
     let job = rt.create(|id| {
         let now = OffsetDateTime::now_utc();
-        let rel = template.replace("{repo}", &repo).replace("{job_id}", id);
+        let path = profile_root.as_ref().map_or_else(
+            || root.join(template.replace("{repo}", &repo).replace("{job_id}", id)),
+            |r| r.join(id),
+        );
         Job {
             v: spec::V,
             id: id.to_owned(),
@@ -119,7 +132,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             },
             model: model.clone(),
             base: None,
-            workspace: store::portable(root, &root.join(rel)),
+            workspace: store::portable(root, &path),
             pid: None,
             agent_pid: None,
             created: now,

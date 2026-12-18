@@ -816,3 +816,59 @@ fn a_stop_request_alone_cancels_a_detached_job() {
         wait_until("the agent's processes to die", 10, || !alive(pid));
     }
 }
+
+#[test]
+fn a_profile_workspace_root_places_workspaces() {
+    let Some(env) = setup("profile-root", 60) else {
+        return;
+    };
+    let profile = env.root.join("xdg/atelier/harnesses/fake.toml");
+    let text = std::fs::read_to_string(&profile).unwrap();
+    let worker = env
+        .root
+        .join("worker")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let with_root = |sandbox: &str| text.replace("sandbox = { wrap = [] }", sandbox);
+    std::fs::write(
+        &profile,
+        with_root(&format!(
+            "sandbox = {{ wrap = [], workspace_root = \"{worker}/{{repo}}\" }}"
+        )),
+    )
+    .unwrap();
+    let (code, doc) = env.run(&["--keep-workspace"], &[]);
+    let r = &doc["result"];
+    assert_eq!(code, 0, "{doc:#}");
+    let id = r["job"].as_str().unwrap();
+    let stored = r["workspace"]["path"].as_str().unwrap();
+    assert!(stored.ends_with(&format!("worker/shop/{id}")), "{stored}");
+    assert!(
+        env.root
+            .join("worker/shop")
+            .join(id)
+            .join("README.md")
+            .exists()
+    );
+
+    // A host_root this machine can't reach fails before anything starts.
+    let missing = env
+        .root
+        .join("missing")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(
+        &profile,
+        with_root(&format!(
+            "sandbox = {{ wrap = [], workspace_root = \"~/ws\", host_root = \"{missing}\" }}"
+        )),
+    )
+    .unwrap();
+    let r = env.atelier(&["--json", "run", &env.issue, "--harness", "fake"], &[]);
+    assert_eq!(r.code, 5, "{}\n{}", r.stdout, r.stderr);
+    let doc = r.json();
+    assert_eq!(doc["error"]["kind"], "invalid-harness");
+    assert!(doc.to_string().contains("not a directory"), "{doc:#}");
+}

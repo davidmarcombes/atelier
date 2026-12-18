@@ -1,0 +1,36 @@
+# Example (Linux): Claude Code in a rootless podman container. Build an
+# image with `claude` on PATH first and tag it `atelier-worker` (CHANGE if
+# yours differs). Only the job's workspace is mounted, at the same path.
+#
+# Cancel and timeouts kill the `podman run` client; `--rm` and `--init`
+# clean up the container when the client goes. If one is left, it is
+# named `atelier-<job id>`: `podman rm -f atelier-<job id>`.
+name = "claude-code-podman"
+agent = "claude-code"
+version_cmd = ["podman", "run", "--rm", "atelier-worker", "claude", "--version"]
+argv = [
+  "claude", "-p",
+  "--model", "{model}",
+  "--output-format", "json",
+  "--permission-mode", "acceptEdits",
+  "--no-session-persistence",
+]
+stdin = "{prompt_file}"
+cwd = "{workspace}"
+env = {}
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_AGENT_SDK_*", "CLAUDE_PID", "CLAUDE_EFFORT"]
+timeout_s = 3600
+default_model = "sonnet"
+usage = "claude-code-json"
+
+[sandbox]
+wrap = [
+  "podman", "run", "--rm", "-i", "--init",
+  "--name", "atelier-{job_id}",
+  "--userns=keep-id",
+  "-v", "{workspace}:{workspace}:Z",
+  "-w", "{workspace}",
+  # The API key comes from atelier's environment.
+  "-e", "ANTHROPIC_API_KEY",
+  "atelier-worker",
+]

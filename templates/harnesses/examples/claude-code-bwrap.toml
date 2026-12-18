@@ -1,0 +1,38 @@
+# Example (Linux): Claude Code inside bubblewrap. The whole filesystem is
+# read-only except the job's workspace and Claude Code's own state; the
+# network stays (the agent needs the API). Needs `bwrap` on PATH.
+name = "claude-code-bwrap"
+agent = "claude-code"
+version_cmd = ["claude", "--version"]
+argv = [
+  "claude", "-p",
+  "--model", "{model}",
+  "--output-format", "json",
+  "--permission-mode", "acceptEdits",
+  "--no-session-persistence",
+]
+stdin = "{prompt_file}"
+cwd = "{workspace}"
+env = {}
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_AGENT_SDK_*", "CLAUDE_PID", "CLAUDE_EFFORT"]
+timeout_s = 3600
+default_model = "sonnet"
+usage = "claude-code-json"
+
+[sandbox]
+wrap = [
+  "bwrap",
+  "--ro-bind", "/", "/",
+  "--dev", "/dev",
+  "--proc", "/proc",
+  "--tmpfs", "/tmp",
+  "--bind", "{workspace}", "{workspace}",
+  # CHANGE: your home. Claude Code keeps its login and settings here.
+  "--bind", "/home/me/.claude", "/home/me/.claude",
+  "--bind", "/home/me/.claude.json", "/home/me/.claude.json",
+  "--unshare-all", "--share-net",
+  "--die-with-parent",
+  "--chdir", "{workspace}",
+  "--",
+]
+# workspace_root is not needed: the worker sees the host's paths.

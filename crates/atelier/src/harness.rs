@@ -48,6 +48,10 @@ struct HarnessFile {
 #[serde(deny_unknown_fields)]
 struct SandboxFile {
     wrap: Vec<String>,
+    #[serde(default)]
+    workspace_root: Option<String>,
+    #[serde(default)]
+    host_root: Option<String>,
 }
 
 fn default_cwd() -> String {
@@ -89,6 +93,12 @@ pub struct Harness {
     pub usage: String,
     /// `sandbox.wrap`: argv prefix; empty means not sandboxed.
     pub wrap: Vec<String>,
+    /// `sandbox.workspace_root`: where job workspaces go, as the worker
+    /// sees it; `None` uses the project's `[jobs] workspaces`.
+    pub workspace_root: Option<String>,
+    /// `sandbox.host_root`: how this machine reaches `workspace_root`, when
+    /// the worker's path isn't a path here (`\\wsl$\<distro>\…`).
+    pub host_root: Option<String>,
     pub source: Source,
 }
 
@@ -96,7 +106,12 @@ pub struct Harness {
 #[derive(Debug, Clone)]
 pub struct Vars {
     pub prompt_file: String,
+    /// The workspace as the worker sees it: `{workspace}` in `argv`,
+    /// `sandbox.wrap` and `env`.
     pub workspace: String,
+    /// The workspace as this machine sees it: `{workspace}` in `cwd` and
+    /// `stdin`, which atelier itself uses.
+    pub host_workspace: String,
     pub model: String,
     pub job_id: String,
 }
@@ -176,6 +191,50 @@ fn is_env_pattern(s: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Whether `p` names a directory on this machine without help: absolute
+/// here, or relative (to the repository root). `/home/me` on Windows and
+/// `~/ws` anywhere are not.
+fn host_usable(p: &str) -> bool {
+    let path = Path::new(p);
+    let drive = p.as_bytes().get(1) == Some(&b':');
+    !p.starts_with('~') && (path.is_absolute() || !path.has_root()) && (cfg!(windows) || !drive)
+}
+
+/// `sandbox.workspace_root` and `sandbox.host_root`: no placeholders but
+/// `{repo}`; a worker path this machine can't use needs a `host_root`, and
+/// a `host_root` must be absolute here.
+fn check_roots(s: &SandboxFile) -> std::result::Result<(), String> {
+    for (key, v) in [
+        ("workspace_root", &s.workspace_root),
+        ("host_root", &s.host_root),
+    ] {
+        if let Some(v) = v {
+            if v.trim().is_empty() {
+                return Err(format!("sandbox.{key} must not be empty"));
+            }
+            if v.replace("{repo}", "").contains(['{', '}']) {
+                return Err(format!(
+                    "sandbox.{key} takes no placeholder but `{{repo}}`: `{v}`"
+                ));
+            }
+        }
+    }
+    match (&s.workspace_root, &s.host_root) {
+        (None, Some(_)) => Err("sandbox.host_root needs sandbox.workspace_root".into()),
+        (Some(w), None) if !host_usable(w) => Err(format!(
+            "sandbox.workspace_root `{w}` is not a path on this machine ({}); \
+             add sandbox.host_root saying how this machine reaches it \
+             (e.g. `\\\\wsl$\\<distro>\\…` for a WSL worker)",
+            std::env::consts::OS
+        )),
+        (_, Some(h)) if !Path::new(h).is_absolute() => Err(format!(
+            "sandbox.host_root `{h}` must be an absolute path on this machine ({})",
+            std::env::consts::OS
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Parse and validate one profile; `stem` is its file name without `.toml`.
 pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
     let bad = |message: String| Error::InvalidHarness {
@@ -235,6 +294,7 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
     for s in templated {
         substitute(s, None).map_err(bad)?;
     }
+    check_roots(&f.sandbox).map_err(bad)?;
     for k in f.env.keys() {
         if k.is_empty() || k.contains('=') {
             return Err(bad(format!("env: invalid variable name `{k}`")));
@@ -260,6 +320,8 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
         default_model: f.default_model,
         usage: f.usage,
         wrap: f.sandbox.wrap,
+        workspace_root: f.sandbox.workspace_root,
+        host_root: f.sandbox.host_root,
         source,
     })
 }
@@ -268,6 +330,51 @@ impl Harness {
     /// `false` when `sandbox.wrap` is empty.
     pub fn sandboxed(&self) -> bool {
         !self.wrap.is_empty()
+    }
+
+    /// Job `job_id`'s workspace as the worker sees it, when the profile
+    /// sets `sandbox.workspace_root`.
+    pub fn worker_workspace(&self, repo: &str, job_id: &str) -> Option<String> {
+        let root = self.workspace_root.as_ref()?.replace("{repo}", repo);
+        let sep = if root.contains('\\') && !root.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        Some(format!(
+            "{}{sep}{job_id}",
+            root.trim_end_matches(['/', '\\'])
+        ))
+    }
+
+    /// The directory this machine reaches `sandbox.workspace_root` at
+    /// (relative to `root`), when the profile sets one.
+    pub fn host_workspace_root(&self, root: &Path, repo: &str) -> Option<PathBuf> {
+        let r = self.host_root.as_ref().or(self.workspace_root.as_ref())?;
+        Some(root.join(r.replace("{repo}", repo)))
+    }
+
+    /// Fail clearly when `sandbox.host_root` isn't usable here (a WSL
+    /// distro not installed, a volume not mounted): its part before any
+    /// `{repo}` must be an existing directory.
+    pub fn check_host_root(&self) -> std::result::Result<(), String> {
+        let Some(h) = &self.host_root else {
+            return Ok(());
+        };
+        let fixed: PathBuf = Path::new(h)
+            .components()
+            .take_while(|c| !c.as_os_str().to_string_lossy().contains("{repo}"))
+            .collect();
+        if fixed.is_dir() {
+            Ok(())
+        } else {
+            Err(format!(
+                "sandbox.host_root: `{}` is not a directory this machine can reach; \
+                 start the worker's distro or container, create the directory, \
+                 or fix the profile",
+                fixed.display()
+            ))
+        }
     }
 
     /// The `harness` meta key: `<agent>@<version>/<name>`.
@@ -303,6 +410,10 @@ impl Harness {
         };
         let mut argv = all(&self.wrap)?;
         argv.extend(all(&self.argv)?);
+        let host = Vars {
+            workspace: vars.host_workspace.clone(),
+            ..vars.clone()
+        };
         let env = self
             .env
             .iter()
@@ -310,13 +421,13 @@ impl Harness {
             .collect::<std::result::Result<Vec<_>, String>>()?;
         Ok(Invocation {
             argv,
-            cwd: PathBuf::from(substitute(&self.cwd, Some(vars))?),
+            cwd: PathBuf::from(substitute(&self.cwd, Some(&host))?),
             env,
             env_remove: self.env_remove.clone(),
             stdin: self
                 .stdin
                 .as_deref()
-                .map(|s| substitute(s, Some(vars)).map(PathBuf::from))
+                .map(|s| substitute(s, Some(&host)).map(PathBuf::from))
                 .transpose()?,
         })
     }
@@ -429,6 +540,7 @@ sandbox = { wrap = [] }
         Vars {
             prompt_file: "/run/jobs/j 1/prompt \"x\".md".into(),
             workspace: "/w/it's here".into(),
+            host_workspace: "/w/it's here".into(),
             model: "big model".into(),
             job_id: "j-1".into(),
         }
@@ -472,6 +584,123 @@ sandbox = { wrap = [] }
         assert!(
             bad("sandbox = {", "env_remove = [\"BAD-NAME\"]\nsandbox = {").contains("env_remove")
         );
+    }
+
+    fn with_sandbox(sandbox: &str) -> Result<Harness> {
+        parse(
+            "fake",
+            &MINIMAL.replace("sandbox = { wrap = [] }", sandbox),
+            Source::Builtin,
+        )
+    }
+
+    #[test]
+    fn workspace_roots_are_checked_at_load() {
+        let err = |s: &str| with_sandbox(s).err().map(|e| e.to_string());
+        // Relative (to the repository) and absolute-here roots need no host_root.
+        assert!(err("sandbox = { wrap = [], workspace_root = \"../{repo}-ws\" }").is_none());
+        let here = std::env::temp_dir().join("ws").display().to_string();
+        let here = toml_edit::Value::from(here.as_str()).to_string();
+        assert!(
+            err(&format!(
+                "sandbox = {{ wrap = [], workspace_root = {here} }}"
+            ))
+            .is_none()
+        );
+        let msg = err("sandbox = { wrap = [], workspace_root = \"~/ws\" }").unwrap();
+        assert!(msg.contains("add sandbox.host_root"), "{msg}");
+        assert!(
+            err(&format!(
+                "sandbox = {{ wrap = [], workspace_root = \"~/ws\", host_root = {here} }}"
+            ))
+            .is_none()
+        );
+        let msg =
+            err("sandbox = { wrap = [], workspace_root = \"ws\", host_root = \"rel\" }").unwrap();
+        assert!(msg.contains("must be an absolute path"), "{msg}");
+        let msg = err(&format!("sandbox = {{ wrap = [], host_root = {here} }}")).unwrap();
+        assert!(msg.contains("needs sandbox.workspace_root"), "{msg}");
+        let msg = err("sandbox = { wrap = [], workspace_root = \"ws/{job_id}\" }").unwrap();
+        assert!(msg.contains("no placeholder but"), "{msg}");
+        // The other OS's paths: a Linux worker path on Windows, a drive on unix.
+        let other = if cfg!(windows) {
+            "/home/me/ws"
+        } else {
+            "C:/ws"
+        };
+        let msg = err(&format!(
+            "sandbox = {{ wrap = [], workspace_root = \"{other}\" }}"
+        ))
+        .unwrap();
+        assert!(msg.contains("not a path on this machine"), "{msg}");
+    }
+
+    #[test]
+    fn the_worker_and_this_machine_see_their_own_workspace_paths() {
+        let abs = if cfg!(windows) { "C:/abs" } else { "/abs" };
+        let h = with_sandbox(&format!(
+            "cwd = \"{{workspace}}\"\n\
+             sandbox = {{ wrap = [\"wsl\", \"--cd\", \"{{workspace}}\", \"--\"], \
+             workspace_root = \"~/ws/{{repo}}/\", host_root = \"{abs}\" }}"
+        ));
+        let h = h.unwrap();
+        assert_eq!(h.worker_workspace("shop", "j-1").unwrap(), "~/ws/shop/j-1");
+        let host = h.host_workspace_root(Path::new("/r"), "shop").unwrap();
+        assert!(
+            host.is_absolute() && host.ends_with("abs"),
+            "{}",
+            host.display()
+        );
+        let v = Vars {
+            workspace: h.worker_workspace("shop", "j-1").unwrap(),
+            host_workspace: "H:/ws/j-1".into(),
+            ..vars()
+        };
+        let inv = h.invocation(&v).unwrap();
+        assert_eq!(inv.argv[..4], ["wsl", "--cd", "~/ws/shop/j-1", "--"]);
+        assert_eq!(inv.cwd, PathBuf::from("H:/ws/j-1"));
+        assert!(h.check_host_root().is_err(), "{abs} does not exist");
+        assert!(
+            parse("fake", MINIMAL, Source::Builtin)
+                .unwrap()
+                .worker_workspace("shop", "j-1")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn example_profiles_are_valid_where_they_apply_and_not_loaded() {
+        let dir = BUILTIN.get_dir("harnesses/examples").unwrap();
+        let mut stems = Vec::new();
+        for f in dir.files() {
+            let Some(stem) = toml_stem(f.path()) else {
+                continue;
+            };
+            let parsed = parse(
+                &stem,
+                &String::from_utf8_lossy(f.contents()),
+                Source::Builtin,
+            );
+            if stem == "claude-code-wsl" && !cfg!(windows) {
+                let msg = parsed.err().unwrap().to_string();
+                assert!(msg.contains("host_root"), "{msg}");
+            } else {
+                assert!(parsed.unwrap().sandboxed(), "{stem}");
+            }
+            stems.push(stem);
+        }
+        stems.sort();
+        assert_eq!(
+            stems,
+            [
+                "claude-code-bwrap",
+                "claude-code-podman",
+                "claude-code-podman-macos",
+                "claude-code-wsl"
+            ]
+        );
+        let loaded = Harnesses::load(None, None).unwrap();
+        assert!(stems.iter().all(|s| loaded.get(s).is_err()));
     }
 
     #[test]

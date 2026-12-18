@@ -366,9 +366,13 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
         );
     }
     let prompt_file = ctx.rt.file(&job.id, "prompt.md");
+    let host_workspace = ctx.rt.native(&job.workspace).display().to_string();
     let vars = Vars {
         prompt_file: prompt_file.display().to_string(),
-        workspace: ctx.rt.native(&job.workspace).display().to_string(),
+        workspace: h
+            .worker_workspace(&super::repo_name(&ctx.rt.root), &job.id)
+            .unwrap_or_else(|| host_workspace.clone()),
+        host_workspace,
         model: job.model.clone(),
         job_id: job.id.clone(),
     };

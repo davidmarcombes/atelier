@@ -187,12 +187,18 @@ fn sandbox_check(h: &crate::harness::Harness) -> Check {
         )
         .fix("use or copy a sandboxed profile (templates/harnesses/examples/)");
     };
+    if let Err(why) = h.check_host_root() {
+        return Check::new("system", name, Level::Warn, format!("unavailable: {why}"));
+    }
     match exec::resolve(first) {
         Ok(p) => Check::new(
             "system",
             name,
             Level::Ok,
-            format!("wrapped by {}", p.display()),
+            match &h.workspace_root {
+                Some(r) => format!("wrapped by {}, workspaces in {r}", p.display()),
+                None => format!("wrapped by {}", p.display()),
+            },
         ),
         Err(e) => Check::new("system", name, Level::Warn, format!("unavailable: {e}")).fix(
             format!("install `{first}`, or don't use harness `{}` here", h.name),

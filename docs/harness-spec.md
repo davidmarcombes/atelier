@@ -47,10 +47,52 @@ sandbox = { wrap = [] }        # argv prefix, e.g. ["bwrap", …, "--"]; require
 - `argv[0]` (and `version_cmd[0]`) may be overridden with
   `ATELIER_<NAME>` like every tool atelier runs.
 
+## Sandbox
+
+`sandbox.wrap` is data: an argv prefix (`bwrap …`, `podman run …`,
+`wsl.exe -d <distro> --cd {workspace} --`). Two optional keys let the
+worker keep its workspace on its own filesystem [0038]:
+
+```toml
+[sandbox]
+wrap = ["wsl.exe", "-d", "Ubuntu", "--cd", "{workspace}", "--"]
+workspace_root = "/home/me/atelier-ws/{repo}"          # as the worker sees it
+host_root = '\\wsl$\Ubuntu\home\me\atelier-ws\{repo}'  # as this machine does
+```
+
+- `workspace_root`: the directory job workspaces go in (`<root>/<job id>`);
+  it replaces `[jobs] workspaces`. Without it, workspaces go where
+  `[jobs] workspaces` says (default `../<repo>-ws/<job id>`) and the worker
+  sees the same path as atelier. Relative paths are from the repository
+  root.
+- `host_root`: how this machine reaches `workspace_root`. Required when
+  `workspace_root` is not a path here: rooted but not absolute on Windows
+  (`/home/me/…`), a drive path on unix, or starting with `~`. Must be
+  absolute here.
+- Both take no placeholder but `{repo}` (the repository's directory name).
+- Checked when the profile is loaded: a `host_root` without
+  `workspace_root`, a missing or relative `host_root`, or a placeholder
+  fails with `invalid-harness`. A profile written for another OS fails
+  here, on purpose.
+- Checked when a job starts, and by `atelier doctor` (`sandbox <name>`):
+  `host_root`'s part before `{repo}` must be an existing directory (the WSL
+  distro is installed, the volume mounted). If not, `atelier run` fails
+  with `invalid-harness` before creating anything.
+- `{workspace}` is the worker's path in `argv`, `sandbox.wrap` and `env`,
+  and this machine's path in `cwd` and `stdin`, which atelier uses itself.
+  `{prompt_file}` is always this machine's path: give it on `stdin`.
+  The job records this machine's path; jj and the gates use it.
+
+Example profiles, commented and not loaded, are in
+`templates/harnesses/examples/`: Linux bubblewrap, Linux podman, a Windows
+host with a WSL worker, macOS podman. Copy one to `.atelier/harnesses/` or
+the user directory and adjust the paths marked `CHANGE`.
+
 ## Placeholders
 
 `{prompt_file}` (absolute path of the job's `prompt.md`), `{workspace}`
-(absolute workspace path), `{model}`, `{job_id}`. Allowed in `argv`,
+(absolute workspace path; see "Sandbox" for which side's), `{model}`,
+`{job_id}`. Allowed in `argv`,
 `sandbox.wrap`, `stdin`, `cwd` and `env` values; not in `version_cmd`.
 `{{` and `}}` are literal braces; any other `{…}` is an error when the
 profile is loaded.
@@ -104,9 +146,3 @@ function per id, tested against captured output in
 
 When `is_error` is true and every token count is 0 (budget exhausted,
 unknown model), the token counts are left out; cost and turns are kept.
-
-## Planned
-
-- **Windows sandboxing and process trees**: a Job Object per job would kill
-  every child when the job ends and would make `--detach` and `cancel`
-  possible on Windows (`atelier-spec.md`, "Jobs").

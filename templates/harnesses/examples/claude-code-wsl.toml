@@ -1,0 +1,40 @@
+# Example (Windows host, WSL worker): atelier runs on Windows, the agent in
+# the `Ubuntu` WSL distro (CHANGE the distro and `me`). Workspaces live on
+# the distro's own filesystem, which is much faster for the worker than
+# /mnt/c; atelier and jj reach them through \\wsl$.
+#
+# - `claude` must be on the PATH of a non-login shell in the distro.
+# - WSL sees Windows variables only through WSLENV: `ANTHROPIC_API_KEY` is
+#   passed that way below.
+# - Cancel and timeouts kill wsl.exe; check that the worker stopped with
+#   `wsl -d Ubuntu -- pgrep -af claude`.
+# - The workspace's .jj points at the Windows repository: run jj from
+#   Windows, not inside the distro.
+name = "claude-code-wsl"
+agent = "claude-code"
+version_cmd = ["wsl.exe", "-d", "Ubuntu", "--", "claude", "--version"]
+argv = [
+  "claude", "-p",
+  "--model", "{model}",
+  "--output-format", "json",
+  "--permission-mode", "acceptEdits",
+  "--no-session-persistence",
+]
+# Read by atelier on Windows and piped to wsl.exe.
+stdin = "{prompt_file}"
+# On Windows: the \\wsl$ path.
+cwd = "{workspace}"
+env = { WSLENV = "ANTHROPIC_API_KEY" }
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_AGENT_SDK_*", "CLAUDE_PID", "CLAUDE_EFFORT"]
+timeout_s = 3600
+default_model = "sonnet"
+usage = "claude-code-json"
+
+[sandbox]
+# `{workspace}` here is the distro's path: /home/me/atelier-ws/<repo>/<job>.
+wrap = ["wsl.exe", "-d", "Ubuntu", "--cd", "{workspace}", "--"]
+workspace_root = "/home/me/atelier-ws/{repo}"
+# How Windows reaches workspace_root. Checked when a job starts and by
+# `atelier doctor`: the part before {repo} must exist, so create
+# /home/me/atelier-ws in the distro once.
+host_root = '\\wsl$\Ubuntu\home\me\atelier-ws\{repo}'

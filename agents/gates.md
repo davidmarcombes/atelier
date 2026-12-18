@@ -17,7 +17,7 @@ It runs, in order, stopping at the first failure:
 | doc | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | broken doc links |
 | machete | `cargo machete` | unused dependencies |
 | deny | `cargo deny check` | advisories, licenses, duplicate crates, sources (`deny.toml`) |
-| test | `cargo test --workspace --locked` | unit + integration tests |
+| test | `cargo test --workspace --locked` | unit, integration and property tests (`agents/verification.md`) |
 
 The final run before "done" must be the full one, not `--fast`. CI
 (`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
@@ -35,6 +35,7 @@ happens, say so in your report.
   part of the same change (`agents/docs.md`). The spec's `jsonl` examples are
   tested by `event::tests::spec_examples_roundtrip`.
 - Added a dependency? The reason is written down (`agents/rust.md`).
+- Changed a parser? Run its fuzz target for a minute (`agents/verification.md`).
 - `AGENTS.md` ≤ ~100 lines, each `agents/*.md` ≤ ~80 lines.
 
 ## Reporting

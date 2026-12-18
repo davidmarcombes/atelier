@@ -34,6 +34,7 @@ crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
+fuzz/                   cargo-fuzz targets (nightly, run on demand)
 deny.toml               cargo-deny policy (advisories, licenses, sources)
 .github/workflows/      CI: runs scripts/check.sh on Linux and Windows
 ```

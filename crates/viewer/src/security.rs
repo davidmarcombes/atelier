@@ -162,7 +162,7 @@ pub fn form_field(body: &[u8], name: &str) -> Option<String> {
 }
 
 /// `?t=<value>` from a query string, plus the query without it.
-fn split_token(query: &str) -> (Option<String>, String) {
+pub fn split_token(query: &str) -> (Option<String>, String) {
     let mut token = None;
     let rest: Vec<&str> = query
         .split('&')
@@ -335,5 +335,65 @@ mod tests {
     fn reads_form_fields() {
         assert_eq!(form_field(b"a=1&csrf=xyz", "csrf").as_deref(), Some("xyz"));
         assert_eq!(form_field(b"a=1", "csrf"), None);
+    }
+
+    /// What a browser sends: every byte but unreserved ones percent-encoded,
+    /// spaces as `+`.
+    fn urlencode(s: &str) -> String {
+        use std::fmt::Write as _;
+        s.bytes().fold(String::new(), |mut out, b| {
+            match b {
+                b' ' => out.push('+'),
+                b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => out.push(char::from(b)),
+                b => {
+                    let _ = write!(out, "%{b:02X}");
+                }
+            }
+            out
+        })
+    }
+
+    proptest::proptest! {
+        /// `parse_form` inverts browser encoding, keeping order and repeats.
+        #[test]
+        fn parse_form_inverts_urlencoding(
+            pairs in proptest::collection::vec((".*", ".*"), 0..6),
+        ) {
+            let body: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))
+                .collect();
+            proptest::prop_assert_eq!(parse_form(body.join("&").as_bytes()), pairs);
+        }
+
+        /// Any body parses without panicking.
+        #[test]
+        fn parse_form_never_panics(body in proptest::collection::vec(proptest::num::u8::ANY, 0..256)) {
+            let _ = parse_form(&body);
+        }
+
+        /// The token is taken out of the query and everything else is kept,
+        /// in order.
+        #[test]
+        fn split_token_keeps_the_rest(
+            parts in proptest::collection::vec("[a-su-z0-9=%]{1,8}", 0..5),
+            token in proptest::option::of("[0-9a-f]{0,64}"),
+            at in 0usize..6,
+        ) {
+            let mut all = parts.clone();
+            if let Some(t) = &token {
+                all.insert(at.min(all.len()), format!("t={t}"));
+            }
+            proptest::prop_assert_eq!(split_token(&all.join("&")), (token, parts.join("&")));
+        }
+
+        /// Equal exactly when the bytes are equal.
+        #[test]
+        fn constant_time_eq_is_equality(
+            a in proptest::collection::vec(0u8..4, 0..6),
+            b in proptest::collection::vec(0u8..4, 0..6),
+        ) {
+            proptest::prop_assert_eq!(constant_time_eq(&a, &b), a == b);
+        }
     }
 }

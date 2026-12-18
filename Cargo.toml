@@ -36,6 +36,10 @@ getrandom = "0.4"
 # Test-only: `ServiceExt::oneshot` for route tests.
 tower = { version = "0.5.3", features = ["util"] }
 
+# Test-only: property-based tests of the invariants in agents/verification.md
+# (ADR 0027). No fork/timeout features: plain in-process runs.
+proptest = { version = "1.7", default-features = false, features = ["std"] }
+
 # Lint policy: see agents/rust.md. `cargo clippy ... -D warnings` turns every
 # `warn` below into an error in the gates.
 [workspace.lints.rust]

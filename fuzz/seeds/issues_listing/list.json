@@ -1,0 +1,136 @@
+[
+    {
+        "id": "845a38cba6270e28d37a20efb7247cc48d7d19edf75d3ba5fc3f8d56b9004684",
+        "human_id": "845a38c",
+        "create_time": {
+            "timestamp": 1797529727,
+            "time": "2026-12-17T18:48:47+01:00",
+            "lamport": 2
+        },
+        "edit_time": {
+            "timestamp": 1797529731,
+            "time": "2026-12-17T18:48:51+01:00",
+            "lamport": 8
+        },
+        "status": "closed",
+        "labels": [
+            "found-in:b93809df7f9078f0882d6c19696fb7ddae739354be68aa2f109e0a3c3c5f933e",
+            "p:0",
+            "type:bug"
+        ],
+        "title": "Parser drops trailing field",
+        "actors": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "participants": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "author": {
+            "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+            "human_id": "af2f47f",
+            "name": "Fixture Agent",
+            "login": ""
+        },
+        "comments": 2,
+        "metadata": {}
+    },
+    {
+        "id": "b93809df7f9078f0882d6c19696fb7ddae739354be68aa2f109e0a3c3c5f933e",
+        "human_id": "b93809d",
+        "create_time": {
+            "timestamp": 1797529728,
+            "time": "2026-12-17T18:48:48+01:00",
+            "lamport": 3
+        },
+        "edit_time": {
+            "timestamp": 1797529730,
+            "time": "2026-12-17T18:48:50+01:00",
+            "lamport": 6
+        },
+        "status": "open",
+        "labels": [
+            "blocked-by:845a38cba6270e28d37a20efb7247cc48d7d19edf75d3ba5fc3f8d56b9004684",
+            "p:1",
+            "state:doing",
+            "type:feat"
+        ],
+        "title": "Add CSV export",
+        "actors": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "participants": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "author": {
+            "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+            "human_id": "af2f47f",
+            "name": "Fixture Agent",
+            "login": ""
+        },
+        "comments": 1,
+        "metadata": {}
+    },
+    {
+        "id": "d07b8e7de0f3da5dd1e929438558512e92f2b48ea75535a93b66dabbee06318d",
+        "human_id": "d07b8e7",
+        "create_time": {
+            "timestamp": 1797529729,
+            "time": "2026-12-17T18:48:49+01:00",
+            "lamport": 4
+        },
+        "edit_time": {
+            "timestamp": 1797529731,
+            "time": "2026-12-17T18:48:51+01:00",
+            "lamport": 9
+        },
+        "status": "open",
+        "labels": [
+            "needs-triage"
+        ],
+        "title": "Unlabelled legacy issue",
+        "actors": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "participants": [
+            {
+                "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+                "human_id": "af2f47f",
+                "name": "Fixture Agent",
+                "login": ""
+            }
+        ],
+        "author": {
+            "id": "af2f47fa841f9ff437d1382e66b65d87c5e0aaa1c1b0241af0bfe9b62137f8ad",
+            "human_id": "af2f47f",
+            "name": "Fixture Agent",
+            "login": ""
+        },
+        "comments": 1,
+        "metadata": {}
+    }
+]

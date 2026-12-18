@@ -1,0 +1,44 @@
+# Fuzz targets (ADR 0028, agents/verification.md). Not a workspace member:
+# needs nightly and cargo-fuzz, so the gates don't build it.
+#   cargo +nightly fuzz run <target> fuzz/corpus/<target> fuzz/seeds/<target>
+[package]
+name = "atelier-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# The header types axum re-exports (same crate, same version).
+http = "1"
+issues = { path = "../crates/issues" }
+ledger = { path = "../crates/ledger" }
+viewer = { path = "../crates/viewer" }
+
+# Its own workspace, so the main one doesn't need to know about it.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "ledger_jsonl"
+path = "fuzz_targets/ledger_jsonl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "issues_listing"
+path = "fuzz_targets/issues_listing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "viewer_request"
+path = "fuzz_targets/viewer_request.rs"
+test = false
+doc = false
+bench = false

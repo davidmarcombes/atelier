@@ -32,3 +32,20 @@ jobs:
           git config --global user.name ci
           git config --global user.email ci@example.invalid
           scripts/check.sh
+
+  # Fuzz targets (ADR 0028): a bounded run of each, from the committed seeds.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: fuzz each target for 60 s
+        shell: bash
+        run: |
+          for t in ledger_jsonl issues_listing viewer_request; do
+            mkdir -p "fuzz/corpus/$t"
+            cargo +nightly fuzz run "$t" "fuzz/corpus/$t" "fuzz/seeds/$t" -- -max_total_time=60
+          done

@@ -22,6 +22,7 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
+| `fuzz/`               | cargo-fuzz targets, nightly only (`agents/verification.md`) |
 | `deny.toml`           | dependency policy: advisories, licenses, sources      |
 
 ## Routing: read before you start
@@ -33,6 +34,7 @@ intentionally promoted states land in git (the **code store**). See
 | changing `crates/ledger/` (events, store, sync, cache, CLI) | `agents/ledger.md` + `agents/rust.md` |
 | picking, starting, filing or closing issues; changing `crates/issues/` | `agents/issues.md`  |
 | changing `crates/viewer/` or adding a viewer source      | `agents/viewer.md` + `agents/rust.md` |
+| changing a spec rule, a parser, or a pure graph/state function | `agents/verification.md`      |
 | about to say a task is done                              | `agents/gates.md`                   |
 | changing behavior, a decision, the spec, or docs         | `agents/docs.md`                    |
 | adding a dependency                                      | `agents/rust.md` (Dependencies)     |

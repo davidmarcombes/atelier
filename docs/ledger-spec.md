@@ -187,6 +187,14 @@ A candidate's state is computed, never stored:
 | `lock`          | held by writers, `gc`, and `sync` during check + fold only [0021] |
 | `last-sync`     | `{"at", "remote"}` of the last successful online sync     |
 
+These files are shared between processes on every OS [0038]: appends to
+`pending.jsonl` happen only under `lock` (never relying on `O_APPEND`
+atomicity); `last-sync` is replaced atomically (temporary file, then rename,
+retried briefly on Windows while another process has it open). Readers
+(`status`, queries, `atelier-view`) don't take `lock`: they read and close at
+once, retry once on a transient error, and ignore a final line without `\n`
+(an append in progress).
+
 ### Refs
 
 | Ref                                   | Points to                                         |

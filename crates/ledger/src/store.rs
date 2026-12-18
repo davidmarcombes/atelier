@@ -188,14 +188,9 @@ impl Store {
 
     /// When and where the last successful online `sync` went.
     pub fn last_sync(&self) -> Result<Option<LastSync>> {
-        match fs::read(&self.paths.last_sync) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(Error::Io {
-                what: format!("reading {}", self.paths.last_sync.display()),
-                source: e,
-            }),
-        }
+        let bytes = crate::files::read(&self.paths.last_sync)
+            .ctx(|| format!("reading {}", self.paths.last_sync.display()))?;
+        Ok(bytes.and_then(|b| serde_json::from_slice(&b).ok()))
     }
 
     pub fn write_last_sync(&self, remote: &str) -> Result<()> {
@@ -205,13 +200,12 @@ impl Store {
                 .unwrap_or_else(|_| time::OffsetDateTime::now_utc()),
             remote: remote.to_owned(),
         };
-        let tmp = self.paths.last_sync.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&rec)?).ctx(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, &self.paths.last_sync)
+        crate::files::write_atomic(&self.paths.last_sync, &serde_json::to_vec(&rec)?)
             .ctx(|| format!("writing {}", self.paths.last_sync.display()))
     }
 
-    /// Append one event to `pending.jsonl` in a single write.
+    /// Append one event to `pending.jsonl` in a single write. The lock makes
+    /// appends from several processes safe on every OS (ADR 0038).
     pub fn append_pending(&self, _lock: &Lock, event: &Event) -> Result<()> {
         let mut line = event.to_line()?;
         line.push('\n');
@@ -226,14 +220,17 @@ impl Store {
             .ctx(|| format!("syncing {}", self.paths.pending.display()))
     }
 
+    /// Events in `pending.jsonl`. Safe without the lock: a final line without
+    /// `\n` is an append in progress and is skipped.
     pub fn read_pending(&self) -> Result<Vec<Event>> {
-        match fs::read(&self.paths.pending) {
-            Ok(bytes) => parse_lines(&bytes, &self.paths.pending.display().to_string(), None),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(Error::Io {
-                what: format!("reading {}", self.paths.pending.display()),
-                source: e,
-            }),
+        let path = &self.paths.pending;
+        match crate::files::read(path).ctx(|| format!("reading {}", path.display()))? {
+            Some(bytes) => parse_lines(
+                crate::files::complete_lines(&bytes),
+                &path.display().to_string(),
+                None,
+            ),
+            None => Ok(Vec::new()),
         }
     }
 

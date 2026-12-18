@@ -7,6 +7,7 @@ pub mod cache;
 pub mod cli;
 pub mod commands;
 pub mod event;
+pub mod files;
 pub mod query;
 pub mod state;
 pub mod stats;

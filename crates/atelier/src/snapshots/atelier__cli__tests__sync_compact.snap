@@ -1,0 +1,9 @@
+---
+source: crates/atelier/src/cli.rs
+expression: sync_compact(&report)
+---
+fetch code	todo	jj git fetch --remote origin	-
+pull issues	todo	git-bug pull origin	-
+sync ledger	todo	ledger sync --remote origin	-
+push issues	skipped	git-bug push origin	--no-push
+push code	skipped	jj git push --remote origin	--no-push

@@ -92,6 +92,11 @@ pub fn opt(v: Option<&str>) -> &str {
     v.unwrap_or("-")
 }
 
+/// `-` for an empty value.
+pub fn nonempty(v: &str) -> &str {
+    if v.is_empty() { "-" } else { v }
+}
+
 /// `1` or `0`.
 pub fn flag(b: bool) -> &'static str {
     if b { "1" } else { "0" }
@@ -136,6 +141,8 @@ mod tests {
         assert_eq!(short("4b825dc642cb6eb9"), "4b825dc6");
         assert_eq!(short("abc"), "abc");
         assert_eq!(opt(None), "-");
+        assert_eq!(nonempty(""), "-");
+        assert_eq!(nonempty("x"), "x");
         assert_eq!(flag(true), "1");
         assert_eq!(list::<&str>(&[]), "-");
         assert_eq!(list(&["a", "b"]), "a,b");

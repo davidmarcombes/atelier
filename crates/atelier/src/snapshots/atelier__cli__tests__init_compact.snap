@@ -1,0 +1,12 @@
+---
+source: crates/atelier/src/cli.rs
+expression: "format!(\"{stdout}--- stderr\\n{stderr}\")"
+---
+preflight	already-done	-	every required tool is present
+stack init	applied	mise exec -- cargo init --vcs none	rust scaffolding
+issues	warning	-	no git-bug identity is set\tsee below
+jj change	failed	jj commit -m "Initialise workshop"	-
+--- stderr
+warning	init	issues: no identity
+warning	not-overwritten	atelier's version is in AGENTS.md.atelier-new; merge it, then delete it
+error	environment	boom; fix: see the message above

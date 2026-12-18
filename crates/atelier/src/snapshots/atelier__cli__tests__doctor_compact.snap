@@ -1,0 +1,7 @@
+---
+source: crates/atelier/src/cli.rs
+expression: doctor_compact(&checks)
+---
+machine	jj	ok	0.48.0	-
+machine	gitleaks	error	not found	install gitleaks
+repo	mise trust	warn	untrusted	mise trust

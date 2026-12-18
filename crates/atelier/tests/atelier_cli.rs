@@ -490,6 +490,16 @@ fn sync_outside_a_repository_fails() {
     let r = env.atelier(&env.cwd(), &["sync"]);
     assert_eq!(r.code, 4, "{}", r.stdout);
     assert_eq!(r.json()["error"]["kind"], "not-a-repo");
+
+    // Not a terminal, no flag: compact, the error as one tab-separated line.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_atelier"));
+    env.env(&mut cmd);
+    let out = cmd.arg("sync").current_dir(env.cwd()).output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("error\tnot-a-repo\t"), "{stderr}");
 }
 
 #[test]

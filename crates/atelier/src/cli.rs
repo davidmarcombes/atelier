@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
+use cliout::{Format, nonempty, opt, push};
 use serde::Serialize;
 
 use crate::doctor::{self, Check, Level};
@@ -18,12 +19,15 @@ use crate::{Error, Result};
 #[command(
     name = "atelier",
     version,
-    about = "Project-level chores for atelier workshops"
+    about = "Project-level chores for atelier workshops",
+    disable_help_subcommand = true,
+    after_help = "Examples (more in `atelier <command> --help`):
+  atelier doctor
+  atelier init --repo ../shop --stack rust --machine-id laptop"
 )]
 pub struct Cli {
-    /// Print one JSON document on stdout instead of human output.
-    #[arg(long, global = true)]
-    pub json: bool,
+    #[command(flatten)]
+    pub format: cliout::FormatArgs,
     /// Print the plan and change nothing.
     #[arg(long, global = true)]
     pub dry_run: bool,
@@ -34,10 +38,22 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Make a directory workshop-ready (new or existing project).
+    #[command(after_help = "Examples:
+  atelier init --repo ../shop --stack rust --machine-id laptop
+  atelier init --dry-run
+  atelier init --stack python --machine-id laptop -- --package")]
     Init(InitArgs),
     /// Check tools, the repository and stack profiles.
+    #[command(after_help = "Examples:
+  atelier doctor
+  atelier doctor --profiles
+  atelier doctor --repo ../shop")]
     Doctor(DoctorArgs),
     /// Fetch and push code, issues and the ledger, in a fixed order.
+    #[command(after_help = "Examples:
+  atelier sync
+  atelier sync --no-push
+  atelier sync --remote backup")]
     Sync(SyncArgs),
 }
 
@@ -93,6 +109,11 @@ fn machine_id(s: &str) -> std::result::Result<String, String> {
 pub struct Output {
     pub json: serde_json::Value,
     pub human: String,
+    /// Compact lines, each ending in a newline (docs/atelier-spec.md §1).
+    pub compact: String,
+    /// `(class, message)`: stderr lines in compact output (already in `human`
+    /// and `json`).
+    pub warnings: Vec<(&'static str, String)>,
     pub code: i32,
 }
 
@@ -126,9 +147,9 @@ impl Outcome {
         }
     }
 
-    /// Everything to print on stdout (and, for humans, stderr).
-    pub fn render(&self, json: bool) -> (String, String) {
-        if json {
+    /// What to print on stdout and on stderr.
+    pub fn render(&self, format: Format) -> (String, String) {
+        if format == Format::Json {
             let mut doc = self
                 .output
                 .as_ref()
@@ -147,6 +168,22 @@ impl Outcome {
                 );
             }
             (format!("{doc}\n"), String::new())
+        } else if format == Format::Compact {
+            let out = self
+                .output
+                .as_ref()
+                .map_or_else(String::new, |o| o.compact.clone());
+            let mut err = String::new();
+            for (class, w) in self.output.iter().flat_map(|o| &o.warnings) {
+                err.push_str(&cliout::warning_line(class, w));
+                err.push('\n');
+            }
+            if let Some(e) = &self.error {
+                let message = format!("{e}; fix: {}", e.hint());
+                err.push_str(&cliout::error_line(e.kind(), &message));
+                err.push('\n');
+            }
+            (out, err)
         } else {
             let out = self
                 .output
@@ -255,9 +292,15 @@ impl Cli {
                     s
                 })
             );
+            let mut compact = String::new();
+            for l in &lines {
+                push(&mut compact, &[l.as_str()]);
+            }
             return Ok(Output {
                 json: serde_json::json!({ "dry_run": true, "commands": lines }),
                 human,
+                compact,
+                warnings: Vec::new(),
                 code: 0,
             });
         }
@@ -286,6 +329,8 @@ impl Cli {
                 "warnings": warnings,
             }),
             human: doctor_human(&checks, errors, warnings),
+            compact: doctor_compact(&checks),
+            warnings: Vec::new(),
             code: i32::from(errors > 0),
         })
     }
@@ -310,6 +355,12 @@ impl Cli {
             output: Some(Output {
                 json: serde_json::json!({ "dry_run": self.dry_run, "sync": to_json(&report) }),
                 human: sync_human(&report, self.dry_run),
+                compact: sync_compact(&report),
+                warnings: report
+                    .warnings
+                    .iter()
+                    .map(|w| ("sync", w.clone()))
+                    .collect(),
                 code: 0,
             }),
             error,
@@ -381,11 +432,83 @@ fn plan_output(plan: &Plan, dry_run: bool) -> Output {
     if dry_run {
         let _ = writeln!(h, "{todo} step(s) to do; nothing was changed (--dry-run).");
     }
+    let mut warnings: Vec<(&'static str, String)> =
+        plan.warnings.iter().map(|w| ("init", w.clone())).collect();
+    warnings.extend(plan.sidecars.iter().map(|s| {
+        (
+            "not-overwritten",
+            format!("atelier's version is in {s}; merge it, then delete it"),
+        )
+    }));
     Output {
         json: serde_json::json!({ "dry_run": dry_run, "init": to_json(plan) }),
         human: h,
+        compact: plan_compact(plan),
+        warnings,
         code: 0,
     }
+}
+
+/// The JSON name of a status (`todo`, `applied`, `already-done`, …).
+fn status_name(s: Status) -> String {
+    to_json(&s).as_str().unwrap_or_default().to_owned()
+}
+
+/// `<step> <status> <command|-> <detail>`.
+fn plan_compact(plan: &Plan) -> String {
+    let mut out = String::new();
+    for s in &plan.steps {
+        push(
+            &mut out,
+            &[
+                s.id.as_str(),
+                &status_name(s.status),
+                opt(s.command.as_deref()),
+                nonempty(&s.detail),
+            ],
+        );
+    }
+    out
+}
+
+/// `<area> <check> <level> <detail> <fix|->`.
+fn doctor_compact(checks: &[Check]) -> String {
+    let mut out = String::new();
+    for c in checks {
+        let level = match c.level {
+            Level::Ok => "ok",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        };
+        push(
+            &mut out,
+            &[
+                c.area,
+                c.name.as_str(),
+                level,
+                nonempty(&c.detail),
+                opt(c.fix.as_deref()),
+            ],
+        );
+    }
+    out
+}
+
+/// `<step> <status> <command> <detail>`.
+fn sync_compact(r: &sync::Report) -> String {
+    let mut out = String::new();
+    for s in &r.steps {
+        push(
+            &mut out,
+            &[
+                s.name,
+                &status_name(s.status),
+                s.command.as_str(),
+                nonempty(&s.detail),
+            ],
+        );
+    }
+    out
 }
 
 fn doctor_human(checks: &[Check], errors: usize, warnings: usize) -> String {
@@ -439,6 +562,84 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_command_has_examples() {
+        for sub in Cli::command().get_subcommands() {
+            let help = sub
+                .get_after_help()
+                .map_or_else(String::new, ToString::to_string);
+            assert!(
+                help.starts_with("Examples:"),
+                "{} has no examples",
+                sub.get_name()
+            );
+        }
+    }
+
+    fn step(id: &str, status: Status, command: Option<&str>, detail: &str) -> plan::Step {
+        plan::Step {
+            id: id.into(),
+            status,
+            detail: detail.into(),
+            command: command.map(Into::into),
+            action: None,
+        }
+    }
+
+    #[test]
+    fn compact_output() {
+        let plan = Plan {
+            dir: "/w/shop".into(),
+            mode: plan::Mode::New,
+            stack: "rust".into(),
+            project: "shop".into(),
+            steps: vec![
+                step(
+                    "preflight",
+                    Status::AlreadyDone,
+                    None,
+                    "every required tool is present",
+                ),
+                step(
+                    "stack init",
+                    Status::Applied,
+                    Some("mise exec -- cargo init --vcs none"),
+                    "rust scaffolding",
+                ),
+                step(
+                    "issues",
+                    Status::Warning,
+                    None,
+                    "no git-bug identity is set\tsee below",
+                ),
+                step(
+                    "jj change",
+                    Status::Failed,
+                    Some("jj commit -m \"Initialise workshop\""),
+                    "",
+                ),
+            ],
+            warnings: vec!["issues: no identity".into()],
+            sidecars: vec!["AGENTS.md.atelier-new".into()],
+        };
+        let out = Outcome {
+            output: Some(plan_output(&plan, false)),
+            error: Some(Error::Environment("boom".into())),
+        };
+        let (stdout, stderr) = out.render(Format::Compact);
+        insta::assert_snapshot!("init_compact", format!("{stdout}--- stderr\n{stderr}"));
+
+        let checks = vec![
+            Check::new("machine", "jj", Level::Ok, "0.48.0"),
+            Check::new("machine", "gitleaks", Level::Error, "not found").fix("install gitleaks"),
+            Check::new("repo", "mise trust", Level::Warn, "untrusted").fix("mise trust"),
+        ];
+        insta::assert_snapshot!("doctor_compact", doctor_compact(&checks));
+
+        let report = sync::plan("origin", true);
+        insta::assert_snapshot!("sync_compact", sync_compact(&report));
     }
 
     #[test]

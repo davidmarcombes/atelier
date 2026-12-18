@@ -1,0 +1,1075 @@
+//! `atelier init` as an ordered list of steps (docs/atelier-spec.md, "init").
+//!
+//! [`prepare`] inspects the directory (read-only) and builds the plan;
+//! `--dry-run` prints it. [`execute`] then carries out the steps that are
+//! still to do, in order, and stops at the first failure. Each step checks
+//! the current state first, so a second `init` reports "already done" and
+//! changes nothing.
+//!
+//! The pure part, [`build`], turns an inspected [`State`] into steps and is
+//! unit-tested without touching the disk.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::doctor::{self, Check, Level};
+use crate::exec::{self, Runner};
+use crate::profile::{Profile, Profiles};
+use crate::project::{self, ProfileRef, ProjectToml};
+use crate::templates::{self, Vars};
+use crate::tools::Tool;
+use crate::{Error, IoContext, Result, VERSION, merge};
+
+/// What the user asked for.
+#[derive(Debug, Clone, Default)]
+pub struct Inputs {
+    pub dir: PathBuf,
+    pub stack: Option<String>,
+    pub name: Option<String>,
+    pub machine_id: Option<String>,
+    /// Extra arguments for the stack's init command.
+    pub extra: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Empty or missing directory: the stack's init command runs.
+    New,
+    /// Existing files, never set up with atelier: everything but the stack init.
+    Adopt,
+    /// `.atelier/project.toml` exists: only what's missing is done.
+    Reinit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    /// Will be done (the plan, or `--dry-run`).
+    Todo,
+    /// Done by this run.
+    Applied,
+    /// Nothing to do: already in place.
+    AlreadyDone,
+    Skipped,
+    /// Not done, or done with a problem; see `detail`.
+    Warning,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Write {
+        path: String,
+        content: String,
+    },
+    Run(Vec<String>),
+    LedgerInit {
+        machine: String,
+    },
+    IssuesCheck,
+    Log,
+    Commit {
+        message: String,
+        /// `None`: everything in the working copy (new projects).
+        paths: Option<Vec<String>>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Step {
+    pub id: String,
+    pub status: Status,
+    pub detail: String,
+    /// The command this step runs, as a user would type it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip)]
+    pub action: Option<Action>,
+}
+
+impl Step {
+    fn new(id: impl Into<String>, status: Status, detail: impl Into<String>) -> Step {
+        Step {
+            id: id.into(),
+            status,
+            detail: detail.into(),
+            command: None,
+            action: None,
+        }
+    }
+
+    fn todo(id: impl Into<String>, detail: impl Into<String>, action: Action) -> Step {
+        let command = match &action {
+            Action::Run(argv) => Some(exec::display(argv)),
+            Action::LedgerInit { machine } => Some(format!("ledger init --machine {machine}")),
+            Action::IssuesCheck => Some("issues init".to_owned()),
+            Action::Commit { message, paths } => {
+                let mut argv = exec::argv(&["jj", "commit", "-m"]);
+                argv.push(message.clone());
+                argv.extend(paths.iter().flatten().cloned());
+                Some(exec::display(&argv))
+            }
+            Action::Write { .. } | Action::Log => None,
+        };
+        Step {
+            id: id.into(),
+            status: Status::Todo,
+            detail: detail.into(),
+            command,
+            action: Some(action),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    pub dir: String,
+    pub mode: Mode,
+    pub stack: String,
+    pub project: String,
+    pub steps: Vec<Step>,
+    pub warnings: Vec<String>,
+    /// `<file>.atelier-new` files written next to files atelier won't overwrite.
+    pub sidecars: Vec<String>,
+}
+
+/// Ledger state as seen before the plan runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerState {
+    NotInitialized,
+    Ready(String),
+    Unreadable(String),
+}
+
+/// Everything [`build`] needs to know about the directory.
+#[derive(Debug, Clone, Default)]
+pub struct State {
+    pub has_jj: bool,
+    pub has_git: bool,
+    /// Current content of the files the plan may write (absent = missing).
+    pub files: BTreeMap<String, String>,
+    pub mise_trusted: Option<bool>,
+    /// Every pinned tool installed (`None`: unknown).
+    pub mise_installed: Option<bool>,
+    /// `None`: no repository yet.
+    pub ledger: Option<LedgerState>,
+    /// `None`: not checked yet (no repository). `Err`: (message, fix).
+    pub issues: Option<std::result::Result<String, (String, String)>>,
+}
+
+/// The fixed inputs of [`build`].
+#[derive(Debug, Clone)]
+pub struct Ctx<'a> {
+    pub mode: Mode,
+    pub profile: &'a Profile,
+    pub project: String,
+    /// Template outputs, as (path, content).
+    pub outputs: Vec<(String, String)>,
+    pub machine_id: Option<String>,
+    pub extra: Vec<String>,
+    pub today: String,
+}
+
+fn sidecar(path: &str) -> String {
+    format!("{path}.atelier-new")
+}
+
+/// Turn the inspected state into steps (pure).
+#[allow(clippy::too_many_lines)] // one block per spec step, in spec order
+pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Vec<String>)> {
+    let profile = ctx.profile;
+    let stack = &profile.meta.name;
+    let mut steps = Vec::new();
+    let mut warnings = Vec::new();
+    let mut sidecars = Vec::new();
+    let mut written: Vec<String> = Vec::new();
+
+    // Write `content` to `path`, never overwriting a different file.
+    let mut write =
+        |id: &str, path: &str, content: &str, steps: &mut Vec<Step>, written: &mut Vec<String>| {
+            match state.files.get(path) {
+                None => {
+                    written.push(path.to_owned());
+                    steps.push(Step::todo(
+                        id,
+                        format!("write {path}"),
+                        Action::Write {
+                            path: path.to_owned(),
+                            content: content.to_owned(),
+                        },
+                    ));
+                }
+                Some(c) if c == content => steps.push(Step::new(
+                    id,
+                    Status::AlreadyDone,
+                    format!("{path} is up to date"),
+                )),
+                Some(_) if ctx.mode == Mode::Reinit => {
+                    steps.push(Step::new(
+                        id,
+                        Status::AlreadyDone,
+                        format!("{path} exists; left as it is"),
+                    ));
+                }
+                Some(_) => {
+                    let side = sidecar(path);
+                    if state.files.get(&side).is_some_and(|c| c == content) {
+                        steps.push(Step::new(
+                            id,
+                            Status::AlreadyDone,
+                            format!("{path} exists; atelier's version is already in {side}"),
+                        ));
+                    } else {
+                        sidecars.push(side.clone());
+                        steps.push(Step::todo(
+                            id,
+                            format!(
+                                "{path} exists and is different: write atelier's version to {side}"
+                            ),
+                            Action::Write {
+                                path: side,
+                                content: content.to_owned(),
+                            },
+                        ));
+                    }
+                }
+            }
+        };
+
+    // 2. Pins: mise.toml, the profile's own files (e.g. rust-toolchain.toml),
+    //    mise trust, mise install.
+    let mise = merge::mise_toml(
+        state.files.get("mise.toml").map(String::as_str),
+        &profile.mise_toml,
+    )?;
+    for c in &mise.conflicts {
+        warnings.push(format!(
+            "mise.toml pins {} = \"{}\" but the {stack} profile wants \"{}\"; kept \"{}\"",
+            c.tool, c.existing, c.profile, c.existing
+        ));
+    }
+    let mise_changes = mise.content.is_some();
+    match &mise.content {
+        Some(content) => {
+            written.push("mise.toml".into());
+            let added: Vec<String> = mise.added.iter().map(|(t, v)| format!("{t} {v}")).collect();
+            steps.push(Step::todo(
+                "mise.toml",
+                format!("pin {}", added.join(", ")),
+                Action::Write {
+                    path: "mise.toml".into(),
+                    content: content.clone(),
+                },
+            ));
+        }
+        None => steps.push(Step::new(
+            "mise.toml",
+            Status::AlreadyDone,
+            "every profile pin is present",
+        )),
+    }
+    let early: Vec<String> = profile
+        .files
+        .iter()
+        .map(|(p, _)| p.strip_suffix(".j2").unwrap_or(p).to_owned())
+        .collect();
+    for (path, content) in ctx.outputs.iter().filter(|(p, _)| early.contains(p)) {
+        write(path, path, content, &mut steps, &mut written);
+    }
+    if mise_changes || state.mise_trusted != Some(true) {
+        steps.push(Step::todo(
+            "mise trust",
+            "trust mise.toml",
+            Action::Run(exec::argv(&["mise", "trust"])),
+        ));
+    } else {
+        steps.push(Step::new(
+            "mise trust",
+            Status::AlreadyDone,
+            "mise.toml is trusted",
+        ));
+    }
+    if mise_changes || state.mise_installed != Some(true) {
+        steps.push(Step::todo(
+            "mise install",
+            "install the pinned tools",
+            Action::Run(exec::argv(&["mise", "install"])),
+        ));
+    } else {
+        steps.push(Step::new(
+            "mise install",
+            Status::AlreadyDone,
+            "every pinned tool is installed",
+        ));
+    }
+
+    // 3. The stack's own init, new projects only.
+    let runs_init = ctx.mode == Mode::New && !profile.meta.init.is_empty();
+    if runs_init {
+        let mut argv = exec::argv(&["mise", "exec", "--"]);
+        argv.extend(profile.meta.init.iter().cloned());
+        argv.extend(ctx.extra.iter().cloned());
+        steps.push(Step::todo(
+            "stack init",
+            format!("{stack} scaffolding"),
+            Action::Run(argv),
+        ));
+    } else {
+        let why = match ctx.mode {
+            Mode::New => "the profile has no init command",
+            Mode::Adopt => "adopting an existing project: its files are kept",
+            Mode::Reinit => "already initialised",
+        };
+        steps.push(Step::new("stack init", Status::Skipped, why));
+    }
+    if !ctx.extra.is_empty() && !runs_init {
+        warnings.push(format!(
+            "extra arguments ignored (the stack init doesn't run): {}",
+            exec::display(&ctx.extra)
+        ));
+    }
+
+    // 4. Version control.
+    match (state.has_jj, state.has_git) {
+        (false, _) => steps.push(Step::todo(
+            "version control",
+            if state.has_git {
+                "colocate jj with the existing git repository"
+            } else {
+                "create a colocated jj/git repository"
+            },
+            Action::Run(exec::argv(&["jj", "git", "init", "--colocate"])),
+        )),
+        (true, false) => steps.push(Step::todo(
+            "version control",
+            "colocate the jj repository with git",
+            Action::Run(exec::argv(&["jj", "git", "colocation", "enable"])),
+        )),
+        (true, true) => steps.push(Step::new(
+            "version control",
+            Status::AlreadyDone,
+            "jj is colocated with git",
+        )),
+    }
+
+    // 5. .gitignore.
+    let wanted: Vec<String> = templates::ATELIER_GITIGNORE
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain(profile.meta.gitignore.iter().cloned())
+        .collect();
+    match merge::gitignore(state.files.get(".gitignore").map(String::as_str), &wanted) {
+        Some(content) => {
+            written.push(".gitignore".into());
+            steps.push(Step::todo(
+                ".gitignore",
+                "append missing lines",
+                Action::Write {
+                    path: ".gitignore".into(),
+                    content,
+                },
+            ));
+        }
+        None => steps.push(Step::new(
+            ".gitignore",
+            Status::AlreadyDone,
+            "every line is present",
+        )),
+    }
+
+    // 6. Ledger.
+    match (&state.ledger, &ctx.machine_id) {
+        (Some(LedgerState::Ready(m)), _) => {
+            steps.push(Step::new(
+                "ledger",
+                Status::AlreadyDone,
+                format!("initialised as machine `{m}`"),
+            ));
+        }
+        (Some(LedgerState::Unreadable(e)), _) => {
+            warnings.push(format!("ledger: {e}"));
+            steps.push(Step::new("ledger", Status::Warning, e.clone()));
+        }
+        (_, Some(m)) => steps.push(Step::todo(
+            "ledger",
+            format!("machine `{m}`"),
+            Action::LedgerInit { machine: m.clone() },
+        )),
+        (_, None) => {
+            let msg = "skipped: no machine id. Run `ledger init --machine <machine-id>`, or re-run \
+                       `atelier init --machine-id <machine-id>` (or set ATELIER_MACHINE_ID)";
+            warnings.push(format!("ledger {msg}"));
+            steps.push(Step::new("ledger", Status::Warning, msg));
+        }
+    }
+
+    // 7. Issues (a check: git-bug and an identity).
+    match &state.issues {
+        Some(Ok(identity)) => steps.push(Step::new(
+            "issues",
+            Status::AlreadyDone,
+            format!("git-bug identity: {identity}"),
+        )),
+        Some(Err((msg, fix))) => {
+            warnings.push(format!("issues: {msg}; fix: {fix}"));
+            steps.push(Step::new(
+                "issues",
+                Status::Warning,
+                format!("{msg}; fix: {fix}"),
+            ));
+        }
+        None => steps.push(Step::todo(
+            "issues",
+            "check git-bug and its identity",
+            Action::IssuesCheck,
+        )),
+    }
+
+    // 8. Agent instructions and other templates.
+    for (path, content) in ctx.outputs.iter().filter(|(p, _)| !early.contains(p)) {
+        write(path, path, content, &mut steps, &mut written);
+    }
+
+    // 9. .atelier/project.toml, then init.log and the change.
+    if ctx.mode == Mode::Reinit {
+        steps.push(Step::new(project::PROJECT, Status::AlreadyDone, "present"));
+    } else {
+        let p = ProjectToml {
+            version: 1,
+            stack: stack.clone(),
+            atelier_version: VERSION.to_owned(),
+            initialized: ctx.today.clone(),
+            profile: ProfileRef {
+                source: profile.source.label().to_owned(),
+                hash: profile.hash.clone(),
+            },
+        };
+        write(
+            project::PROJECT,
+            project::PROJECT,
+            &p.to_toml(),
+            &mut steps,
+            &mut written,
+        );
+    }
+
+    // 10. One jj change.
+    if steps.iter().any(|s| s.status == Status::Todo) {
+        steps.push(Step::todo(
+            project::LOG,
+            "append the commands of this run",
+            Action::Log,
+        ));
+        written.push(project::LOG.into());
+        let message = match ctx.mode {
+            Mode::Reinit => format!("Update workshop setup (atelier {VERSION}, stack {stack})"),
+            _ => format!("Initialise workshop (atelier {VERSION}, stack {stack})"),
+        };
+        let paths = (ctx.mode != Mode::New).then(|| {
+            let mut p = written.clone();
+            p.sort();
+            p.dedup();
+            p
+        });
+        steps.push(Step::todo(
+            "jj change",
+            "one change with this setup",
+            Action::Commit { message, paths },
+        ));
+    } else {
+        steps.push(Step::new(
+            "jj change",
+            Status::AlreadyDone,
+            "nothing changed",
+        ));
+    }
+    Ok((steps, warnings, sidecars))
+}
+
+/// Read-only look at the directory and the tools' view of it.
+fn inspect(dir: &Path, paths: &[String], runner: &Runner) -> State {
+    let mut state = State {
+        has_jj: dir.join(".jj").is_dir(),
+        has_git: dir.join(".git").exists(),
+        ..State::default()
+    };
+    for p in paths {
+        if let Ok(c) = fs::read_to_string(dir.join(p)) {
+            state.files.insert(p.clone(), c);
+        }
+    }
+    if let Some(mise_toml) = state.files.get("mise.toml") {
+        let (trusted, missing) = doctor::mise_state(runner, dir, mise_toml);
+        state.mise_trusted = trusted;
+        state.mise_installed = missing.ok().map(|m| m.is_empty());
+    }
+    if state.has_git {
+        state.ledger = Some(match doctor::ledger_setup(dir) {
+            Ok(ledger::query::Setup::Ready { machine }) => LedgerState::Ready(machine.to_string()),
+            Ok(ledger::query::Setup::NotInitialized) => LedgerState::NotInitialized,
+            Err(e) => LedgerState::Unreadable(e),
+        });
+        state.issues = Some(issue_check(dir));
+    }
+    state
+}
+
+fn issue_check(dir: &Path) -> std::result::Result<String, (String, String)> {
+    doctor::issues_api(dir)
+        .check()
+        .map(|r| format!("{} ({})", r.identity.name, r.identity.short))
+        .map_err(|e| (doctor::first_line(&e), doctor::issues_fix(&e)))
+}
+
+/// The run's mode and stack, from the directory's contents, its
+/// `project.toml`, an interrupted run's `init.log`, and `--stack`.
+fn mode_and_stack(inputs: &Inputs, profiles: &Profiles, exists: bool) -> Result<(Mode, String)> {
+    let dir = &inputs.dir;
+    if exists && !dir.is_dir() {
+        return Err(Error::Environment(format!(
+            "{} is not a directory",
+            dir.display()
+        )));
+    }
+    let entries: Vec<String> = if exists {
+        fs::read_dir(dir)
+            .ctx(|| format!("reading {}", dir.display()))?
+            .filter_map(std::result::Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".git" && n != ".jj")
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let existing = if exists {
+        ProjectToml::read(dir)?
+    } else {
+        None
+    };
+    // A new-mode run that failed part-way left only atelier's own early files
+    // behind; the re-run resumes it as new rather than adopting.
+    let resumed = if existing.is_none() {
+        fs::read_to_string(dir.join(project::LOG))
+            .ok()
+            .and_then(|log| interrupted_new(&log))
+            .filter(|s| inputs.stack.as_ref().is_none_or(|x| x == s))
+            .filter(|s| {
+                profiles
+                    .get(s)
+                    .is_ok_and(|p| entries.iter().all(|e| early_entry(p, e)))
+            })
+    } else {
+        None
+    };
+    let mode = match (&existing, entries.is_empty() || resumed.is_some()) {
+        (Some(_), _) => Mode::Reinit,
+        (None, true) => Mode::New,
+        (None, false) => Mode::Adopt,
+    };
+    let stack = match (inputs.stack.as_ref().or(resumed.as_ref()), &existing) {
+        (Some(s), Some(p)) if *s != p.stack => {
+            return Err(Error::Environment(format!(
+                "this project was set up with stack `{}`; atelier doesn't change stacks (asked: `{s}`)",
+                p.stack
+            )));
+        }
+        (Some(s), _) => s.clone(),
+        (None, Some(p)) => p.stack.clone(),
+        (None, None) if mode == Mode::New => {
+            return Err(Error::Detect(format!(
+                "a new project needs --stack <name> (available: {})",
+                profiles.names().join(", ")
+            )));
+        }
+        (None, None) => profiles.detect(dir)?.meta.name.clone(),
+    };
+    Ok((mode, stack))
+}
+
+/// Inspect `inputs.dir` and build the plan. Refuses (unless `dry_run`) when
+/// a required tool is missing.
+pub fn prepare(
+    inputs: &Inputs,
+    profiles: &Profiles,
+    tools: &[Tool],
+    runner: &Runner,
+    dry_run: bool,
+) -> Result<Plan> {
+    let dir = &inputs.dir;
+    let exists = dir.exists();
+    let (mode, stack) = mode_and_stack(inputs, profiles, exists)?;
+    let profile = profiles.get(&stack)?;
+    let project = inputs.name.clone().unwrap_or_else(|| {
+        dir.file_name().map_or_else(
+            || "project".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    });
+
+    let checks = doctor::machine(tools, runner, if exists { dir } else { Path::new(".") });
+    let errors: Vec<&Check> = checks.iter().filter(|c| c.level == Level::Error).collect();
+    if !errors.is_empty() && !dry_run {
+        return Err(Error::MissingTools(
+            errors
+                .iter()
+                .map(|c| format!("{} ({})", c.name, c.detail))
+                .collect(),
+        ));
+    }
+
+    let vars = Vars {
+        project: project.clone(),
+        stack: stack.clone(),
+        atelier_version: VERSION.to_owned(),
+        tested_versions: tools
+            .iter()
+            .map(|t| (t.name.clone(), t.tested_range()))
+            .collect(),
+        stack_agents: profile.agents.is_some(),
+        gates_policy: profile.gates.policy.clone(),
+        gates: profile.gates.gates.clone(),
+        any_ok_codes: profile
+            .gates
+            .gates
+            .iter()
+            .any(|g| !g.ok_exit_codes.is_empty()),
+        ignored_dirs: templates::ignored_dirs(&profile.meta.gitignore),
+    };
+    let outputs = templates::outputs(profile, &vars)?;
+    let mut paths: Vec<String> = vec![
+        "mise.toml".into(),
+        ".gitignore".into(),
+        project::PROJECT.into(),
+    ];
+    for (p, _) in &outputs {
+        paths.push(p.clone());
+        paths.push(sidecar(p));
+    }
+    let state = if exists {
+        inspect(dir, &paths, runner)
+    } else {
+        State::default()
+    };
+    let ctx = Ctx {
+        mode,
+        profile,
+        project: project.clone(),
+        outputs,
+        machine_id: inputs.machine_id.clone(),
+        extra: inputs.extra.clone(),
+        today: project::today(),
+    };
+    let (mut steps, mut warnings, sidecars) = build(&state, &ctx)?;
+    let preflight = if errors.is_empty() {
+        let warns: Vec<String> = checks
+            .iter()
+            .filter(|c| c.level == Level::Warn)
+            .map(|c| format!("{}: {}", c.name, c.detail))
+            .collect();
+        warnings.extend(warns.iter().map(|w| format!("preflight: {w}")));
+        Step::new(
+            "preflight",
+            Status::AlreadyDone,
+            "every required tool is present",
+        )
+    } else {
+        let names: Vec<String> = errors.iter().map(|c| c.name.clone()).collect();
+        warnings.push(format!(
+            "preflight: missing or broken: {}; `init` will refuse to run",
+            names.join(", ")
+        ));
+        Step::new(
+            "preflight",
+            Status::Warning,
+            format!("missing or broken: {}", names.join(", ")),
+        )
+    };
+    steps.insert(0, preflight);
+    Ok(Plan {
+        dir: dir.display().to_string(),
+        mode,
+        stack,
+        project,
+        steps,
+        warnings,
+        sidecars,
+    })
+}
+
+/// The stack of the last run in `init.log` if it was a new-mode run that
+/// failed, so a re-run can resume it.
+fn interrupted_new(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|l| l.starts_with("# ") && l.contains(" init (stack "))?;
+    let (header, rest) = (lines[start], &lines[start + 1..]);
+    let stack = header
+        .split(" init (stack ")
+        .nth(1)?
+        .strip_suffix(", mode new)")?;
+    rest.iter()
+        .any(|l| l.starts_with("# FAILED"))
+        .then(|| stack.to_owned())
+}
+
+/// A top-level entry that a new-mode run writes before the stack init.
+fn early_entry(profile: &Profile, entry: &str) -> bool {
+    entry == ".atelier"
+        || entry == "mise.toml"
+        || profile.files.iter().any(|(p, _)| {
+            let top = p.split('/').next().unwrap_or(p);
+            top.strip_suffix(".j2").unwrap_or(top) == entry
+        })
+}
+
+/// Carry out the plan's `Todo` steps in order. On failure the failed step is
+/// marked, the rest stay `Todo`, `init.log` records what ran, and the error
+/// is returned.
+pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<()> {
+    let dir = inputs.dir.clone();
+    fs::create_dir_all(&dir).ctx(|| format!("creating {}", dir.display()))?;
+    let mut log: Vec<String> = vec![format!(
+        "# {} atelier {VERSION} init (stack {}, mode {})",
+        project::now(),
+        plan.stack,
+        match plan.mode {
+            Mode::New => "new",
+            Mode::Adopt => "adopt",
+            Mode::Reinit => "re-run",
+        }
+    )];
+    let last = |runner: &Runner| {
+        runner
+            .records()
+            .last()
+            .map_or_else(String::new, |r| match (r.via, r.exit) {
+                ("library", Some(_)) => format!("[library ok] {}", r.command),
+                ("library", None) => format!("[library failed] {}", r.command),
+                (_, Some(c)) => format!("[exit {c}] {}", r.command),
+                (_, None) => format!("[not started] {}", r.command),
+            })
+    };
+
+    for i in 0..plan.steps.len() {
+        if plan.steps[i].status != Status::Todo {
+            continue;
+        }
+        let Some(action) = plan.steps[i].action.clone() else {
+            continue;
+        };
+        let result: Result<Option<String>> = match action {
+            Action::Write { path, content } => {
+                let target = dir.join(&path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).ctx(|| format!("creating {}", parent.display()))?;
+                }
+                log.push(format!("# wrote {path}"));
+                fs::write(&target, content)
+                    .ctx(|| format!("writing {}", target.display()))
+                    .map(|()| None)
+            }
+            Action::Run(argv) => {
+                let r = runner.run(&dir, &argv).map(|_| None);
+                log.push(last(runner));
+                r
+            }
+            Action::LedgerInit { machine } => {
+                let r = ledger_init(&dir, &machine, runner);
+                log.push(last(runner));
+                r.map(|()| None)
+            }
+            Action::IssuesCheck => {
+                let r = issue_check(&dir);
+                runner.record_library(&exec::argv(&["issues", "init"]), r.is_ok());
+                log.push(last(runner));
+                match r {
+                    Ok(identity) => Ok(Some(format!("git-bug identity: {identity}"))),
+                    Err((msg, fix)) => {
+                        plan.warnings.push(format!("issues: {msg}; fix: {fix}"));
+                        plan.steps[i].status = Status::Warning;
+                        plan.steps[i].detail = format!("{msg}; fix: {fix}");
+                        continue;
+                    }
+                }
+            }
+            Action::Log => write_log(&dir, &log).map(|()| None),
+            Action::Commit { message, paths } => {
+                let mut argv = exec::argv(&["jj", "commit", "-m"]);
+                argv.push(message);
+                argv.extend(paths.into_iter().flatten());
+                runner.run(&dir, &argv).map(|_| None)
+            }
+        };
+        match result {
+            Ok(detail) => {
+                plan.steps[i].status = Status::Applied;
+                if let Some(d) = detail {
+                    plan.steps[i].detail = d;
+                }
+            }
+            Err(e) => {
+                plan.steps[i].status = Status::Failed;
+                if !plan
+                    .steps
+                    .iter()
+                    .any(|s| s.id == project::LOG && s.status == Status::Applied)
+                {
+                    log.push(format!("# FAILED: {e}"));
+                    let _ = write_log(&dir, &log);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_log(dir: &Path, lines: &[String]) -> Result<()> {
+    let path = dir.join(project::LOG);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).ctx(|| format!("creating {}", parent.display()))?;
+    }
+    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    for l in lines {
+        text.push_str(l);
+        text.push('\n');
+    }
+    fs::write(&path, text).ctx(|| format!("writing {}", path.display()))
+}
+
+/// `ledger init --machine <machine>` through the ledger library.
+fn ledger_init(dir: &Path, machine: &str, runner: &mut Runner) -> Result<()> {
+    let shown = exec::argv(&["ledger", "init", "--machine", machine]);
+    let fail = |message: String| Error::ToolFailed {
+        command: exec::display(&shown),
+        message,
+    };
+    let result = (|| {
+        let store = ledger::store::Store::discover_from(dir).map_err(|e| fail(e.to_string()))?;
+        let args = ledger::cli::InitArgs {
+            machine: machine
+                .parse()
+                .map_err(|e: ledger::Error| fail(e.to_string()))?,
+            remote: "origin".to_owned(),
+            offline: false,
+        };
+        ledger::commands::init(&store, &args).map_err(|e| fail(e.to_string()))
+    })();
+    runner.record_library(&shown, result.is_ok());
+    result.map(|_| ())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn outputs(p: &Profile) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = p
+            .files
+            .iter()
+            .map(|(path, c)| (path.clone(), c.clone()))
+            .collect();
+        out.push(("AGENTS.md".into(), "agents\n".into()));
+        out.push((project::GATES.into(), p.gates_toml.clone()));
+        out
+    }
+
+    fn ctx(mode: Mode, p: &Profile) -> Ctx<'_> {
+        Ctx {
+            mode,
+            profile: p,
+            project: "demo".into(),
+            outputs: outputs(p),
+            machine_id: Some("m1".into()),
+            extra: Vec::new(),
+            today: "2026-12-18".into(),
+        }
+    }
+
+    fn ids(steps: &[Step], status: Status) -> Vec<String> {
+        steps
+            .iter()
+            .filter(|s| s.status == status)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    fn command(steps: &[Step], id: &str) -> Option<String> {
+        steps
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.command.clone())
+    }
+
+    #[test]
+    fn new_project_does_everything_in_order() {
+        let profiles = Profiles::load(None).unwrap();
+        let rust = profiles.get("rust").unwrap();
+        let mut c = ctx(Mode::New, rust);
+        c.extra = vec!["--lib".into()];
+        let (steps, warnings, sidecars) = build(&State::default(), &c).unwrap();
+        let order: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "mise.toml",
+                "rust-toolchain.toml",
+                "mise trust",
+                "mise install",
+                "stack init",
+                "version control",
+                ".gitignore",
+                "ledger",
+                "issues",
+                "AGENTS.md",
+                ".atelier/gates.toml",
+                ".atelier/project.toml",
+                ".atelier/init.log",
+                "jj change",
+            ]
+        );
+        assert!(steps.iter().all(|s| s.status == Status::Todo));
+        assert_eq!(
+            command(&steps, "stack init").as_deref(),
+            Some("mise exec -- cargo init --vcs none --lib")
+        );
+        assert_eq!(
+            command(&steps, "version control").as_deref(),
+            Some("jj git init --colocate")
+        );
+        assert_eq!(
+            command(&steps, "ledger").as_deref(),
+            Some("ledger init --machine m1")
+        );
+        assert_eq!(
+            command(&steps, "jj change").as_deref(),
+            Some("jj commit -m \"Initialise workshop (atelier 0.1.0, stack rust)\"")
+        );
+        assert!(warnings.is_empty() && sidecars.is_empty());
+    }
+
+    #[test]
+    fn adopt_skips_stack_init_and_never_overwrites() {
+        let profiles = Profiles::load(None).unwrap();
+        let py = profiles.get("python").unwrap();
+        let mut state = State {
+            has_git: true,
+            ledger: Some(LedgerState::NotInitialized),
+            issues: Some(Err(("no identity".into(), "git-bug user new …".into()))),
+            ..State::default()
+        };
+        state.files.insert("AGENTS.md".into(), "my own\n".into());
+        state
+            .files
+            .insert("mise.toml".into(), "[tools]\npython = \"3.12.1\"\n".into());
+        state.files.insert(".gitignore".into(), ".venv/\n".into());
+        let mut c = ctx(Mode::Adopt, py);
+        c.machine_id = None;
+        c.extra = vec!["--lib".into()];
+        let (steps, warnings, sidecars) = build(&state, &c).unwrap();
+        assert_eq!(
+            steps.iter().find(|s| s.id == "stack init").unwrap().status,
+            Status::Skipped
+        );
+        assert_eq!(
+            command(&steps, "version control").as_deref(),
+            Some("jj git init --colocate")
+        );
+        assert_eq!(sidecars, ["AGENTS.md.atelier-new"]);
+        assert_eq!(ids(&steps, Status::Warning), ["ledger", "issues"]);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("python = \"3.12.1\"") && w.contains("kept"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("extra arguments ignored"))
+        );
+        let commit = command(&steps, "jj change").unwrap();
+        assert!(
+            commit.contains("mise.toml")
+                && commit.contains(".gitignore")
+                && commit.contains(".atelier/init.log")
+        );
+        assert!(!commit.contains("atelier-new"), "{commit}");
+        assert!(!commit.contains(" AGENTS.md"), "{commit}");
+    }
+
+    #[test]
+    fn initialised_project_is_a_no_op() {
+        let profiles = Profiles::load(None).unwrap();
+        let none = profiles.get("none").unwrap();
+        let c = ctx(Mode::Reinit, none);
+        let mut state = State {
+            has_jj: true,
+            has_git: true,
+            mise_trusted: Some(true),
+            mise_installed: Some(true),
+            ledger: Some(LedgerState::Ready("m1".into())),
+            issues: Some(Ok("Me (abc1234)".into())),
+            ..State::default()
+        };
+        for (p, content) in &c.outputs {
+            state.files.insert(p.clone(), content.clone());
+        }
+        state
+            .files
+            .insert("AGENTS.md".into(), "edited by the user\n".into());
+        state
+            .files
+            .insert("mise.toml".into(), none.mise_toml.clone());
+        state.files.insert(
+            ".gitignore".into(),
+            "mise.local.toml\n.mise.local.toml\n".into(),
+        );
+        let (steps, warnings, sidecars) = build(&state, &c).unwrap();
+        assert_eq!(ids(&steps, Status::Todo), Vec::<String>::new());
+        assert_eq!(steps.last().unwrap().detail, "nothing changed");
+        assert!(warnings.is_empty() && sidecars.is_empty());
+
+        // Something missing (no machine id last time): only that, plus the log.
+        state.ledger = Some(LedgerState::NotInitialized);
+        let (steps, _, _) = build(&state, &c).unwrap();
+        assert_eq!(
+            ids(&steps, Status::Todo),
+            ["ledger", ".atelier/init.log", "jj change"]
+        );
+        assert_eq!(
+            command(&steps, "jj change").as_deref(),
+            Some(
+                "jj commit -m \"Update workshop setup (atelier 0.1.0, stack none)\" .atelier/init.log"
+            )
+        );
+    }
+    #[test]
+    fn a_failed_new_run_is_resumed() {
+        let failed = "# 2026-12-18T10:33:54Z atelier 0.1.0 init (stack rust, mode new)\n\
+                      [exit 0] mise trust\n[exit 1] mise exec -- cargo init --vcs none\n# FAILED: boom\n";
+        assert_eq!(interrupted_new(failed).as_deref(), Some("rust"));
+        let then_ok = format!(
+            "{failed}# 2026-12-18T11:00:00Z atelier 0.1.0 init (stack rust, mode new)\n[exit 0] jj commit\n"
+        );
+        assert_eq!(interrupted_new(&then_ok), None);
+        let adopt =
+            "# 2026-12-18T10:33:54Z atelier 0.1.0 init (stack rust, mode adopt)\n# FAILED: boom\n";
+        assert_eq!(interrupted_new(adopt), None);
+        let profiles = Profiles::load(None).unwrap();
+        let rust = profiles.get("rust").unwrap();
+        assert!(early_entry(rust, "rust-toolchain.toml") && early_entry(rust, ".atelier"));
+        assert!(!early_entry(rust, "src"));
+    }
+}

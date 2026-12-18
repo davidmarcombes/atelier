@@ -1,0 +1,6 @@
+name = "none"
+description = "No language stack: version control, ledger, issues and agent instructions only"
+init = []
+detect = []
+tools = ["gitleaks"]
+gitignore = []

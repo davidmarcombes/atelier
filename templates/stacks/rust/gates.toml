@@ -1,0 +1,26 @@
+version = 1
+policy = "rust-default"
+
+[[gate]]
+name = "fmt"
+argv = ["cargo", "fmt", "--check"]
+timeout_secs = 120
+required_for_promote = true
+
+[[gate]]
+name = "clippy"
+argv = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
+timeout_secs = 900
+required_for_promote = true
+
+[[gate]]
+name = "test"
+argv = ["cargo", "test"]
+timeout_secs = 1800
+required_for_promote = true
+
+[[gate]]
+name = "secrets"
+argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
+timeout_secs = 300
+required_for_promote = true

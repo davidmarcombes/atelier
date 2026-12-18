@@ -1,0 +1,93 @@
+# Machine checks for `atelier doctor` and `atelier init`'s preflight
+# (docs/atelier-spec.md, "doctor").
+#
+# - program: what to run (default: `name`). ATELIER_<NAME> overrides it.
+# - version: arguments that make it print its version. The version is the
+#   first run of digits and dots in the output (docs/atelier-spike.md §6).
+# - min (inclusive) and below (exclusive): the tested range. Outside it is a
+#   warning, not an error.
+# - required: missing => error; otherwise a warning.
+
+[[tool]]
+name = "jj"
+version = ["--version"]
+min = "0.48.0"
+below = "0.49.0"
+required = true
+install = "install jj: https://jj-vcs.github.io/jj/latest/install-and-setup/"
+
+[[tool]]
+name = "git"
+version = ["--version"]
+min = "2.40.0"
+required = true
+install = "install git: https://git-scm.com/downloads"
+
+[[tool]]
+name = "git-bug"
+version = ["version"]
+min = "0.12.0"
+below = "0.13.0"
+required = true
+install = "install git-bug 0.12.0: https://github.com/git-bug/git-bug/releases"
+
+[[tool]]
+name = "mise"
+version = ["--version"]
+min = "2026.1.0"
+required = true
+install = "install mise: https://mise.jdx.dev/getting-started.html"
+
+[[tool]]
+name = "ledger"
+version = ["--version"]
+min = "0.1.0"
+below = "0.2.0"
+required = true
+install = "from the atelier repository: cargo install --locked --path crates/ledger"
+
+[[tool]]
+name = "issues"
+version = ["--version"]
+min = "0.1.0"
+below = "0.2.0"
+required = true
+install = "from the atelier repository: cargo install --locked --path crates/issues"
+
+[[tool]]
+name = "gitleaks"
+version = ["version"]
+min = "8.19.0"
+below = "9.0.0"
+required = true
+install = "install gitleaks: https://github.com/gitleaks/gitleaks/releases"
+
+[[tool]]
+name = "difftastic"
+program = "difft"
+version = ["--version"]
+min = "0.60.0"
+required = false
+install = "optional, structural diffs: https://difftastic.wilfred.me.uk/installation.html"
+
+[[tool]]
+name = "ripgrep"
+program = "rg"
+version = ["--version"]
+min = "14.0.0"
+required = false
+install = "optional, fast search: https://github.com/BurntSushi/ripgrep#installation"
+
+[[tool]]
+name = "fd"
+version = ["--version"]
+min = "9.0.0"
+required = false
+install = "optional, fast find: https://github.com/sharkdp/fd#installation"
+
+[[tool]]
+name = "ast-grep"
+version = ["--version"]
+min = "0.30.0"
+required = false
+install = "optional, structural search: https://ast-grep.github.io/guide/quick-start.html"

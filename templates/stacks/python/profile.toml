@@ -1,0 +1,6 @@
+name = "python"
+description = "Python project managed with uv"
+init = ["uv", "init", "--vcs", "none"]
+detect = ["pyproject.toml", "uv.lock"]
+tools = ["python", "uv", "ruff", "gitleaks"]
+gitignore = [".venv/", "__pycache__/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/"]

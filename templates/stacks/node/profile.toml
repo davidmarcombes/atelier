@@ -1,0 +1,6 @@
+name = "node"
+description = "Node.js project managed with npm"
+init = ["npm", "init", "-y"]
+detect = ["package.json"]
+tools = ["node", "gitleaks"]
+gitignore = ["node_modules/"]

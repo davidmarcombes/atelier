@@ -1,0 +1,5 @@
+# The Rust version for this project. rustup installs it on first use.
+# Bump deliberately, in its own change, and re-run the gates.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

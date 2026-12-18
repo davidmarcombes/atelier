@@ -1,0 +1,241 @@
+# atelier CLI: specification
+
+> **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032.
+> Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
+
+`atelier` is the umbrella CLI for project-level chores: setting up a
+workshop project (`init`), checking a machine and a repository (`doctor`),
+and moving everything to and from a remote (`sync`). It stays thin. It
+**delegates** stack scaffolding to the stack's own tool (`cargo init`,
+`uv init`, `npm init`) [0029] and never wraps day-to-day commands: agents
+and humans keep calling `cargo test`, `jj`, `ledger` and `issues` directly.
+
+## 1. Commands
+
+```
+atelier [--json] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name <name>]
+                                    [--machine-id <id>] [-- <extra init args>]
+atelier [--json] [--dry-run] doctor [--repo <dir>] [--profiles]
+atelier [--json] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
+```
+
+- `--json`: one JSON document on stdout. On error it carries
+  `"error": {"kind", "message", "hint", "exit"}` next to whatever report the
+  command produced (a partial `init` plan, the `sync` steps).
+- `--dry-run`: print what would run and change nothing. `init` prints its
+  plan with each step's command; `doctor` lists the commands its checks run;
+  `sync` lists its commands in order.
+- Human output goes to stdout; errors go to stderr as
+  `atelier: <message>` followed by `  fix: <hint>`.
+- `--repo` defaults to the current directory (`init`) or the repository that
+  contains it (`doctor`, `sync`; the nearest directory holding `.jj` or
+  `.git`, not going up into a `GIT_CEILING_DIRECTORIES` entry).
+- `--machine-id` may come from `ATELIER_MACHINE_ID`.
+
+### Exit codes
+
+| Code | Meaning (`error.kind`)                                              |
+|------|---------------------------------------------------------------------|
+| 0    | success (warnings allowed)                                          |
+| 1    | `doctor` found at least one error                                   |
+| 2    | usage error (clap)                                                  |
+| 3    | `missing-tools`: a required tool is missing or outside its range   |
+| 4    | `not-a-repo`, `environment`, `io`                                   |
+| 5    | `unknown-stack`, `detect`, `invalid-profile`                        |
+| 6    | `command-failed`, `tool-failed`: a step's command or library call failed |
+
+### Finding tools
+
+Every external program is looked up as `ATELIER_<NAME>` (upper case, `-` →
+`_`; e.g. `ATELIER_GIT_BUG`), then, for git-bug only, `ISSUES_GIT_BUG`, then
+`PATH`. Every process atelier starts goes through one module (`exec`), and
+everything `init` runs is written to `.atelier/init.log`.
+
+## 2. Stack profiles
+
+A stack is a folder `templates/stacks/<name>/`, embedded in the binary
+[0030]. A folder with the same name under
+`$XDG_CONFIG_HOME/atelier/stacks/<name>/` (default `~/.config`, on every OS)
+**replaces** the built-in one wholesale; a new name adds a stack. Built-ins:
+`rust`, `python`, `node`, `none`.
+
+```
+<name>/
+  profile.toml        required
+  mise.toml           required: the tool pins
+  gates.toml          required: default gates (docs/gates-spec.md)
+  agents/<name>.md    optional: stack instructions for agents
+  files/**            optional: files copied to the project root
+                      (`*.j2` rendered as templates, suffix dropped)
+```
+
+Any other file is an error. `profile.toml` is validated strictly (unknown
+keys are errors):
+
+```toml
+name = "rust"                               # must equal the folder name
+description = "Rust project managed with cargo"
+init = ["cargo", "init", "--vcs", "none"]   # argv, never a shell string; [] = none
+detect = ["Cargo.toml"]                     # relative paths; any one present = this stack
+tools = ["gitleaks"]                        # each must be pinned in mise.toml
+gitignore = ["/target"]                     # lines for .gitignore
+```
+
+Rules:
+
+- `init` must not create a repository or a `.gitignore`: atelier owns
+  version control [0031]. Use the tool's "no VCS" flag.
+- `init` runs only for new projects, through `mise exec --`, with
+  user-supplied extra arguments appended.
+- The profile's hash (`sha256:` over its file paths and contents) is stored
+  in `project.toml`, so `doctor` can tell when a profile changed.
+
+Rust is the exception to "pinned in `mise.toml`": its toolchain is pinned by
+`files/rust-toolchain.toml`, which rustup reads. mise's `rust` backend can't
+express "use rustup's toolchain" (`docs/atelier-spike.md` §3).
+
+pnpm and bun are not built-in stacks. Add them as user profiles; only
+`npm init -y` is tested.
+
+## 3. Project templates
+
+`templates/project/` holds files every project gets: `AGENTS.md` (a routing
+table), `CLAUDE.md` (only `@AGENTS.md`), `agents/{jj,issues,ledger,gates}.md`
+and `.gitleaks.toml`. They are rendered with minijinja (strict: an undefined
+variable is an error) with these variables:
+
+| Variable           | Value                                                    |
+|--------------------|----------------------------------------------------------|
+| `project`          | `--name`, else the directory name                        |
+| `stack`            | the profile name                                         |
+| `atelier_version`  | this binary's version                                    |
+| `tested_versions`  | tool name → tested range from `templates/tools.toml`     |
+| `stack_agents`     | whether the profile has `agents/<stack>.md`              |
+| `gates_policy`, `gates`, `any_ok_codes` | from the profile's `gates.toml`     |
+| `ignored_dirs`     | the profile's `gitignore` directories, regex-escaped     |
+
+The profile's `agents/<stack>.md` is copied as is, and `AGENTS.md` links it.
+The profile's `gates.toml` is copied to `.atelier/gates.toml`.
+
+## 4. `init`
+
+The directory is in one of three modes:
+
+| Mode     | When                                                         |
+|----------|--------------------------------------------------------------|
+| `new`    | missing or empty (only `.git`/`.jj`), or an interrupted `new` run (below) |
+| `adopt`  | has files but no `.atelier/project.toml`                     |
+| `reinit` | has `.atelier/project.toml`                                  |
+
+The stack is `--stack`, else `project.toml`'s stack (`reinit`), else
+detected (`adopt`: exactly one profile's `detect` file must exist). `new`
+requires `--stack`. A `--stack` different from `project.toml`'s is refused.
+
+**Interrupted runs.** If a `new` run fails, the next run continues it as
+`new` when `.atelier/init.log` ends with a failed `new` run, and the directory
+holds nothing but `.git`, `.jj`, `.atelier/`, `mise.toml` and the profile's
+`files/`. Steps already done are skipped as usual.
+
+**Preflight.** Before anything is written, the machine checks of `doctor`
+run. A missing or out-of-range required tool stops `init` (exit 3); with
+`--dry-run` it is reported as a warning instead.
+
+Steps, in order. Each checks its own state first and does nothing if it is
+already done, so `init` can always be re-run.
+
+1. **`mise.toml`.** Add the profile's pins that are missing, keeping
+   comments and order. A tool already pinned to another version is
+   **kept**, and reported as a conflict; atelier never changes a pin.
+2. **Profile files** (`files/**`, e.g. `rust-toolchain.toml`).
+3. **`mise trust`**, then **`mise install`**: only when `mise.toml` changed,
+   is untrusted, or has missing tools.
+4. **Stack init**: `mise exec -- <init…> [extra…]`, `new` mode only.
+5. **Version control**: `jj git init --colocate` without `.jj`;
+   `jj git colocation enable` when `.jj` exists without git; nothing when
+   both exist.
+6. **`.gitignore`**: append missing lines under `# added by atelier`; never
+   remove or reorder. atelier adds `mise.local.toml` and `.mise.local.toml`,
+   then the profile's lines.
+7. **Ledger**: `ledger init --machine <id>` (through the library) when the
+   ledger isn't set up. Without a machine id the step is a warning that
+   gives the exact command; atelier never picks an id.
+8. **Issues**: check git-bug and its identity (`issues init`, through the
+   library). No identity is a warning with the command to create one.
+9. **Templates** (§3). A file that exists with different content is never
+   overwritten: atelier's version goes to `<file>.atelier-new` instead
+   (`new`/`adopt`), or the file is left as it is (`reinit`).
+10. **`.atelier/project.toml`** (below), then **`.atelier/init.log`**: one
+    block per run that did something, with the time, each command and its
+    exit code (`[exit 0] mise trust`, `[library ok] ledger init --machine m`)
+    and each file written. Both files are committed.
+11. **One jj change**: `jj commit -m "Initialise workshop (atelier <version>,
+    stack <name>)"`, or `"Update workshop setup (…)"` in `reinit`. In `new`
+    mode it holds everything; otherwise only the paths atelier wrote
+    (`*.atelier-new` files are never committed). Nothing is pushed.
+
+A run with nothing to do makes no change, writes no log, and exits 0.
+
+### `.atelier/project.toml`
+
+```toml
+# Written by `atelier init`. …
+version = 1
+stack = "rust"
+atelier_version = "0.1.0"
+initialized = "2026-12-18"
+
+[profile]
+source = "builtin"          # or "user"
+hash = "sha256:…"
+```
+
+## 5. `doctor`
+
+Read-only. Three groups of checks, each `ok`, `warn` or `error`, with a fix
+for anything not ok. Exit 1 if any check is an error.
+
+- **machine**: each tool in `templates/tools.toml` is found and its version
+  (the first `N.N[.N]` in its version output) is in the tested range.
+  Required: jj, git, git-bug, mise, ledger, issues, gitleaks. Optional (warn):
+  difftastic, ripgrep, fd, ast-grep.
+- **repo** (when in a repository): jj colocated with git; ledger initialised;
+  a git-bug identity; `mise.toml` trusted and its tools installed;
+  `project.toml` readable, its profile still present, from the same source,
+  with the same hash.
+- **profile**: each init flag of the stack in use still appears in
+  `mise exec -- <tool> <subcommand> --help` (`--profiles`: every profile).
+  Tools are not auto-installed for this check.
+
+## 6. `sync`
+
+Fixed order, stopping at the first failure [0032]:
+
+1. `jj git fetch --remote <r>`
+2. `git-bug pull <r>`, skipped when `git ls-remote <r>` lists nothing (git-bug
+   fails on an empty remote)
+3. `ledger sync --remote <r>` (through the library)
+4. `git-bug push <r>`, unless `--no-push`
+5. `jj git push --remote <r>`, unless `--no-push`
+
+`--no-push` skips the two pushes, but `ledger sync` still pushes the ledger
+refs: that is what ledger sync is (ledger-spec). Bookmarks that aren't
+tracked on the remote aren't pushed by `jj git push`; `sync` lists them as a
+warning with the `jj bookmark track <b> --remote <r>` command and never
+tracks them itself. Works with any git remote, including a local path.
+
+## 7. Libraries or processes
+
+`ledger` and `issues` are called through their library crates
+(`ledger::commands`, `issues::api`): same code as the CLIs, typed errors, no
+version skew between binaries. They are still logged as the equivalent CLI
+command. jj, git, git-bug and mise are always subprocesses (git-bug only
+through its CLI, as `issues` does).
+
+## 8. Out of scope, planned
+
+- **Gates runner**: `atelier gate` running `.atelier/gates.toml` and
+  attesting results to the ledger. The format is in `docs/gates-spec.md`.
+- **Template upgrades**: re-rendering templates for a newer atelier with a
+  three-way merge. Today `reinit` only adds what's missing.
+- **Multiple stacks** in one project.
+- **pnpm/bun** built-in profiles (user profiles work today).

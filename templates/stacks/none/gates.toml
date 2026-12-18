@@ -1,0 +1,8 @@
+version = 1
+policy = "none-default"
+
+[[gate]]
+name = "secrets"
+argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
+timeout_secs = 300
+required_for_promote = true

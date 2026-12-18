@@ -1,0 +1,5 @@
+# Rust itself is pinned by rust-toolchain.toml, which rustup reads; it is not
+# listed here because mise's rust backend would hand `system` to rustup as a
+# toolchain name.
+[tools]
+gitleaks = "8.30.1"

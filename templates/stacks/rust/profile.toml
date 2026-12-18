@@ -1,0 +1,6 @@
+name = "rust"
+description = "Rust project managed with cargo"
+init = ["cargo", "init", "--vcs", "none"]
+detect = ["Cargo.toml"]
+tools = ["gitleaks"]
+gitignore = ["/target"]

@@ -14,11 +14,15 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/ledger/`      | the `ledger` CLI and library                          |
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
+| `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`           |
+| `templates/`          | atelier's tools list, stack profiles, project templates |
 | `docs/architecture.md`| the three layers and how the parts interact           |
 | `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
 | `docs/issues-spec.md` | DRAFT spec: issue labels, commands, JSON, ready queue |
 | `docs/viewer-spec.md` | DRAFT spec: viewer sources, routes, security, live    |
 | `docs/runtime-spec.md`| DRAFT spec: orchestrator runtime files (not built)    |
+| `docs/atelier-spec.md`| DRAFT spec: atelier commands, stack profiles, init    |
+| `docs/gates-spec.md`  | DRAFT spec: `gates.toml` format (no runner yet)       |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
@@ -34,6 +38,7 @@ intentionally promoted states land in git (the **code store**). See
 | changing `crates/ledger/` (events, store, sync, cache, CLI) | `agents/ledger.md` + `agents/rust.md` |
 | picking, starting, filing or closing issues; changing `crates/issues/` | `agents/issues.md`  |
 | changing `crates/viewer/` or adding a viewer source      | `agents/viewer.md` + `agents/rust.md` |
+| changing `crates/atelier/` or `templates/`, adding a stack | `agents/atelier.md` + `agents/rust.md` |
 | changing a spec rule, a parser, or a pure graph/state function | `agents/verification.md`      |
 | about to say a task is done                              | `agents/gates.md`                   |
 | changing behavior, a decision, the spec, or docs         | `agents/docs.md`                    |

@@ -1,0 +1,128 @@
+//! `.atelier/project.toml` (committed): which stack and profile a project
+//! was set up with. Paths of the other files atelier keeps in `.atelier/`.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, IoContext, Result};
+
+pub const PROJECT: &str = ".atelier/project.toml";
+pub const LOG: &str = ".atelier/init.log";
+pub const GATES: &str = ".atelier/gates.toml";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectToml {
+    pub version: u32,
+    pub stack: String,
+    pub atelier_version: String,
+    /// Date of the first `atelier init` (UTC, `YYYY-MM-DD`).
+    pub initialized: String,
+    pub profile: ProfileRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRef {
+    /// `builtin` or `user`.
+    pub source: String,
+    /// `sha256:<hex>` of the profile's files at init time.
+    pub hash: String,
+}
+
+impl ProjectToml {
+    pub fn to_toml(&self) -> String {
+        format!(
+            "# Written by `atelier init`. Describes how this project was set up;\n\
+             # see .atelier/init.log for the commands that ran.\n\
+             version = {}\n\
+             stack = \"{}\"\n\
+             atelier_version = \"{}\"\n\
+             initialized = \"{}\"\n\
+             \n\
+             [profile]\n\
+             source = \"{}\"\n\
+             hash = \"{}\"\n",
+            self.version,
+            self.stack,
+            self.atelier_version,
+            self.initialized,
+            self.profile.source,
+            self.profile.hash
+        )
+    }
+
+    pub fn parse(text: &str) -> Result<ProjectToml> {
+        let p: ProjectToml = toml_edit::de::from_str(text)
+            .map_err(|e| Error::Environment(format!("{PROJECT}: {e}")))?;
+        if p.version != 1 {
+            return Err(Error::Environment(format!(
+                "{PROJECT}: unsupported version {}; this atelier understands version 1",
+                p.version
+            )));
+        }
+        Ok(p)
+    }
+
+    /// `root/.atelier/project.toml`, if present.
+    pub fn read(root: &Path) -> Result<Option<ProjectToml>> {
+        let path = root.join(PROJECT);
+        match fs::read_to_string(&path) {
+            Ok(text) => ProjectToml::parse(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).ctx(|| format!("reading {}", path.display())),
+        }
+    }
+}
+
+/// Today's date, UTC, `YYYY-MM-DD`.
+pub fn today() -> String {
+    let d = time::OffsetDateTime::now_utc().date();
+    format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+}
+
+/// Now, UTC, RFC 3339 to the second.
+pub fn now() -> String {
+    let t = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_and_is_strict() {
+        let p = ProjectToml {
+            version: 1,
+            stack: "rust".into(),
+            atelier_version: "0.1.0".into(),
+            initialized: "2026-12-18".into(),
+            profile: ProfileRef {
+                source: "builtin".into(),
+                hash: "sha256:00".into(),
+            },
+        };
+        assert_eq!(ProjectToml::parse(&p.to_toml()).unwrap(), p);
+        let extra = format!(
+            "{}colour = 1\n",
+            p.to_toml()
+                .replace("\n[profile]", "\ncolour = 1\n[profile]")
+        );
+        assert!(ProjectToml::parse(&extra).is_err());
+        assert!(ProjectToml::parse(&p.to_toml().replace("version = 1", "version = 2")).is_err());
+        assert_eq!(today().len(), 10);
+        assert!(now().ends_with('Z'));
+    }
+}

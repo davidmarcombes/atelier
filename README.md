@@ -7,7 +7,10 @@ agents on artisan-scale projects.
 sync), with unit and end-to-end tests. `issues`, a planning layer on top of
 [git-bug](https://github.com/git-bug/git-bug), adds relations, a ready queue
 and validated labels (SHA-1 repositories only, for now). `atelier-view` is a
-local web UI over both. The orchestrator is next.
+local web UI over both. `atelier` sets projects up (`init`, with rust,
+python, node and none stack profiles), checks a machine and a repository
+(`doctor`) and syncs code, issues and the ledger (`sync`). The orchestrator
+is next.
 
 ## The three layers
 
@@ -32,6 +35,8 @@ agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
+crates/atelier/         the atelier CLI: init, doctor, sync
+templates/              stack profiles, project templates, tested tool versions
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
 fuzz/                   cargo-fuzz targets (nightly, run on demand)
@@ -50,7 +55,15 @@ cargo build
 cargo run -p ledger -- --help
 cargo run -p issues -- --help
 cargo run -p viewer --bin atelier-view -- --repo <dir>   # then open the printed URL
+cargo run -p atelier -- doctor
+cargo run -p atelier -- init --repo <new-dir> --stack rust --machine-id <id>
 ```
+
+`atelier` needs jj, git, git-bug, mise, gitleaks, `ledger` and `issues`
+(`atelier doctor` lists what's missing and how to install it); see
+[docs/atelier-spec.md](docs/atelier-spec.md). Its integration tests skip,
+with a message, when a tool is missing; tools can also be given as
+`ATELIER_<TOOL>=<path>`.
 
 `atelier-view` listens on `127.0.0.1:7777` only and prints a one-time URL with
 a token; see [docs/viewer-spec.md](docs/viewer-spec.md).

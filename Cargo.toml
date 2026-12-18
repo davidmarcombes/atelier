@@ -36,6 +36,17 @@ getrandom = "0.4"
 # Test-only: `ServiceExt::oneshot` for route tests.
 tower = { version = "0.5.3", features = ["util"] }
 
+# atelier CLI (ADR 0029-0032).
+# Format-preserving TOML: strict parsing of profiles (serde) and merging pins
+# into an existing mise.toml without losing its comments.
+toml_edit = { version = "0.25", features = ["serde"] }
+# Project templates (AGENTS.md and friends), rendered with variables.
+minijinja = { version = "3.1", features = ["serde"] }
+# Built-in stack profiles and templates, embedded in the binary.
+include_dir = "0.7.4"
+# Profile hash recorded in .atelier/project.toml (already in the tree via gix).
+sha2 = "0.11"
+
 # Test-only: property-based tests of the invariants in agents/verification.md
 # (ADR 0027). No fork/timeout features: plain in-process runs.
 proptest = { version = "1.7", default-features = false, features = ["std"] }

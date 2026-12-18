@@ -1,0 +1,14 @@
+# Secret scanning for the `secrets` gate (gitleaks {{ tested_versions.gitleaks }}).
+# `gitleaks dir` doesn't read .gitignore, so build output and dependency
+# directories are allowlisted here.
+[extend]
+useDefault = true
+{% if ignored_dirs %}
+[[allowlists]]
+description = "build output and dependencies (atelier stack {{ stack }})"
+paths = [
+{%- for dir in ignored_dirs %}
+  '''(^|/){{ dir }}/''',
+{%- endfor %}
+]
+{% endif -%}

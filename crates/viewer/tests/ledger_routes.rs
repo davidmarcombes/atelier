@@ -192,3 +192,139 @@ async fn home_tile_counts() {
     assert!(r.body.contains("<b>2</b>candidates today"), "{}", r.body);
     assert!(r.body.contains("<b>7</b>unsynced events"));
 }
+
+/// Three attempts in `bench:a` with well-known meta: two by `claude@1/x`
+/// (one promoted with every value, one deleted with an invalid cost), one
+/// by `codex@2/y` without any cost.
+fn efficiency_fixture(name: &str) -> Repo {
+    let repo = Repo::new(name, "sha1");
+    repo.ledger(&["init", "--machine", "m1"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let base = base.trim();
+    let runs: [(&str, &str, &[&str], &str); 3] = [
+        (
+            "a.txt",
+            "claude@1/x",
+            &[
+                "tokens_in=1000",
+                "tokens_out=500",
+                "tokens_cached=200",
+                "turns=7",
+                "cost_usd=0.84",
+                "duration_s=372",
+            ],
+            "promote",
+        ),
+        (
+            "b.txt",
+            "claude@1/x",
+            &["tokens_in=3000", "tokens_out=1000", "cost_usd=lots"],
+            "delete",
+        ),
+        (
+            "c.txt",
+            "codex@2/y",
+            &["tokens_in=2000", "tokens_out=0"],
+            "keep",
+        ),
+    ];
+    for (file, harness, meta, decision) in runs {
+        let c = repo.commit_file(file, "x\n");
+        let mut args = vec![
+            "record".to_owned(),
+            c.clone(),
+            "--group".to_owned(),
+            "bench:a".to_owned(),
+        ];
+        for m in [
+            format!("base={base}"),
+            format!("harness={harness}"),
+            "model=m-1".to_owned(),
+        ]
+        .into_iter()
+        .chain(meta.iter().map(|m| (*m).to_owned()))
+        {
+            args.push("--meta".to_owned());
+            args.push(m);
+        }
+        repo.ledger(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        repo.ledger(&["attest", &c, "--check", "test", "--outcome", "pass"]);
+        match decision {
+            "promote" => repo.ledger(&["promote", &c, "--commit", &c]),
+            "delete" => repo.ledger(&["delete", &c, "--reason", "worse"]),
+            _ => {}
+        }
+    }
+    repo
+}
+
+#[tokio::test]
+async fn group_page_compares_attempts() {
+    let repo = efficiency_fixture("ledger-compare");
+    let (app, _) = repo.app(None);
+    let r = get(&app, "/ledger/group/bench%3Aa").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("<h2>Comparison</h2>"), "{}", r.body);
+    for cell in [
+        "<td>claude@1/x</td>",
+        "<td>codex@2/y</td>",
+        "<td>1.0k</td>",
+        "<td>200</td>",
+        "<td>7</td>",
+        "<td>$0.84</td>",
+        "<td>6m12s</td>",
+    ] {
+        assert!(r.body.contains(cell), "{cell} in {}", r.body);
+    }
+    assert!(
+        r.body.contains(r#"class="chip warning">invalid"#),
+        "cost_usd=lots is flagged"
+    );
+}
+
+#[tokio::test]
+async fn efficiency_page_buckets_and_counts_what_is_known() {
+    let repo = efficiency_fixture("ledger-efficiency");
+    let (app, _) = repo.app(None);
+    let r = get(&app, "/ledger/efficiency").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Default buckets: harness × model.
+    assert!(
+        r.body.contains("<td>claude@1/x</td><td>m-1</td><td>2</td>"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("<td>codex@2/y</td><td>m-1</td><td>1</td>"));
+    // claude: median tokens of 1500 and 4000; cost known for 1 of 2 (one invalid).
+    assert!(r.body.contains("2.8k"), "{}", r.body);
+    assert!(r.body.contains("cost known for 1/2 (1 not a number)"));
+    assert!(r.body.contains("2/2 (100%)"), "gates passed");
+    assert!(r.body.contains("1/2 (50%)"), "promoted");
+    // codex: no cost at all.
+    assert!(r.body.contains("cost known for 0/1"));
+
+    let r = get(&app, "/ledger/efficiency?by=%40group&prefix=nope").await;
+    assert!(r.body.contains("No candidates match."));
+    let r = get(&app, "/ledger/efficiency?by=%40group&from=&to=").await;
+    assert!(r.body.contains("<td>bench:a</td><td>3</td>"), "{}", r.body);
+    let r = get(&app, "/ledger/efficiency?from=yesterday").await;
+    assert!(r.body.contains(r#"<pre class="error">"#));
+
+    let r = get(&app, "/efficiency?by=model").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.header(header::LOCATION), "/ledger/efficiency?by=model");
+}
+
+#[tokio::test]
+async fn home_tile_shows_median_promoted_cost() {
+    let repo = efficiency_fixture("ledger-home-cost");
+    let (app, _) = repo.app(None);
+    let r = get(&app, "/").await;
+    assert!(
+        r.body.contains(
+            "<b>$0.84</b>median cost per promoted candidate (30 days, cost known for 1/1)"
+        ),
+        "{}",
+        r.body
+    );
+}

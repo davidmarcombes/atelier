@@ -23,6 +23,7 @@ maud = { workspace = true }
 serde = { workspace = true }
 notify = { workspace = true }
 time = { workspace = true }
+toml_edit = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 

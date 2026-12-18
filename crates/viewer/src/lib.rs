@@ -90,6 +90,7 @@ pub fn app(config: &Config, security: Security) -> (Router, AppState) {
         .route("/", get(home::page))
         .route("/events", get(live::sse))
         .route("/static/{file}", get(statics::serve))
+        .route("/efficiency", get(efficiency_redirect))
         .with_state(state.clone());
     for src in shell.sources() {
         let guarded = Arc::clone(src)
@@ -104,6 +105,17 @@ pub fn app(config: &Config, security: Security) -> (Router, AppState) {
         .fallback(layout::not_found_handler)
         .layer(middleware::from_fn_with_state(security, security::guard));
     (router, state)
+}
+
+/// `/efficiency` is the ledger source's page; keep the query string.
+async fn efficiency_redirect(
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
+) -> axum::response::Redirect {
+    let to = match q {
+        Some(q) if !q.is_empty() => format!("/ledger/efficiency?{q}"),
+        _ => "/ledger/efficiency".to_owned(),
+    };
+    axum::response::Redirect::to(&to)
 }
 
 /// Bind, print the access URL, start live updates, serve until Ctrl-C.

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -17,7 +17,7 @@ use ledger::store::Store;
 use maud::{Html, html};
 use time::OffsetDateTime;
 
-use super::render;
+use super::{efficiency, render};
 use crate::layout::{self, Page, chip, fmt_time};
 use crate::links;
 use crate::source::{Cached, Health, HealthCache, RepoCtx, Shell, Source};
@@ -137,8 +137,9 @@ impl Source for LedgerSource {
                 div.stat { b { (snap.records_since(today)) } "candidates today (UTC)" }
                 div.stat { b { (snap.pending.len()) } "unsynced events" }
                 div.stat { b { (snap.conflicts.len()) } "conflicts" }
+                (efficiency::tile_stat(&snap.events, now))
             }
-            p { a href="/ledger" { "groups" } " · " a href="/ledger/status" { "status" } }
+            p { a href="/ledger" { "groups" } " · " a href="/ledger/efficiency" { "efficiency" } " · " a href="/ledger/status" { "status" } }
         }
     }
 
@@ -150,6 +151,7 @@ impl Source for LedgerSource {
             .route("/blob/{oid}", get(blob))
             .route("/why", get(why_page))
             .route("/status", get(status_page))
+            .route("/efficiency", get(efficiency_page))
             .with_state((self, shell))
     }
 
@@ -312,7 +314,7 @@ async fn groups_page(
         let ungrouped: Vec<_> = snap.candidates.values().filter(|c| c.groups.is_empty()).collect();
         let body = html! {
             h1 { "Ledger" }
-            p { a href="/ledger/status" { "Status" } " · " a href="/ledger/why" { "Why (commit → candidate)" } }
+            p { a href="/ledger/status" { "Status" } " · " a href="/ledger/efficiency" { "Efficiency" } " · " a href="/ledger/why" { "Why (commit → candidate)" } }
             form.filters method="get" action="/ledger" {
                 div { label for="q" { "Filter groups" } input #q type="search" name="q" value=(q); }
                 input type="submit" value="Filter";
@@ -376,6 +378,8 @@ async fn group_page(
                 p { "Issue: " a href=(links::issue_url(id)) { (id) } }
             }
             @if reports.is_empty() { p.muted { "No candidates recorded for this group yet." } }
+            (efficiency::comparison_table(&snap.events, &group, &efficiency::required_gates(&src.dir)))
+            @if !reports.is_empty() { h2 { "Timeline" } }
             div.timeline {
                 @for r in &reports {
                     @let c = &r.candidate;
@@ -560,6 +564,25 @@ async fn why_page(
             }
         };
         page(&shell, "Why", &uri.to_string(), &body)
+    })
+    .await
+}
+
+async fn efficiency_page(
+    State((src, shell)): St,
+    OriginalUri(uri): OriginalUri,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    render(move || {
+        let (_, snap) = match src.load(&shell) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        let pairs = crate::security::parse_form(raw.unwrap_or_default().as_bytes());
+        let params = efficiency::Params::from_pairs(&pairs, OffsetDateTime::now_utc());
+        let require = efficiency::required_gates(&src.dir);
+        let body = efficiency::page_body(&snap.events, &params, &require);
+        page(&shell, "Efficiency", &uri.to_string(), &body)
     })
     .await
 }

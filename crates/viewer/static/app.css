@@ -35,6 +35,8 @@ pre.error { border-color: var(--bad); }
 table { border-collapse: collapse; width: 100%; background: var(--panel); }
 th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-weight: 600; color: var(--muted); font-size: .85rem; }
+table.compare td, table.compare th { white-space: nowrap; font-variant-numeric: tabular-nums; }
+form.filters label { display: block; font-size: .85rem; color: var(--muted); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; }
 .tile, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .8rem 1rem; }
 .tile h2 { margin-top: 0; display: flex; justify-content: space-between; align-items: center; }

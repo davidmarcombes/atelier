@@ -1,5 +1,6 @@
 //! One module per tool. Register new ones in [`crate::source::registry`].
 
+pub mod efficiency;
 pub mod issues;
 pub mod ledger;
 pub mod orchestrator;

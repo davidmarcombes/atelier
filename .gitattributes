@@ -1,0 +1,3 @@
+# Text files are stored and checked out with LF on every OS (ADR 0038),
+# so templates embedded in the binary never carry CR.
+* text=auto eol=lf

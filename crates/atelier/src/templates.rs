@@ -127,6 +127,26 @@ pub fn outputs(profile: &Profile, vars: &Vars) -> Result<Vec<(String, String)>> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    /// Templates are stored with LF (ADR 0038); a CRLF checkout of this
+    /// repository would otherwise leak CR into generated files.
+    #[test]
+    fn every_builtin_template_is_lf() {
+        fn walk(dir: &Dir<'_>, bad: &mut Vec<String>) {
+            for f in dir.files() {
+                if f.contents().contains(&b'\r') {
+                    bad.push(f.path().display().to_string());
+                }
+            }
+            for d in dir.dirs() {
+                walk(d, bad);
+            }
+        }
+        let mut bad = Vec::new();
+        walk(&BUILTIN, &mut bad);
+        assert!(bad.is_empty(), "CR in {bad:?}");
+    }
+
     use super::*;
     use crate::profile::Profiles;
 

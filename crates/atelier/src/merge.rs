@@ -1,6 +1,7 @@
 //! Merging into files the user may already have. Pure: text in, text out.
 //!
-//! - `.gitignore`: append missing lines; never reorder or remove.
+//! - `.gitignore`, `.gitattributes`: append missing lines; never reorder
+//!   or remove.
 //! - `mise.toml`: add missing pins; never change an existing one. A pin that
 //!   differs from the profile's is reported as a conflict and kept.
 
@@ -11,6 +12,18 @@ use crate::{Error, Result};
 
 /// The header written before lines atelier appends to `.gitignore`.
 pub const GITIGNORE_HEADER: &str = "# added by atelier";
+
+/// What atelier wants in `.gitattributes` (ADR 0038): text files are
+/// normalised and checked out with LF on every OS.
+pub const GITATTRIBUTES: &[&str] = &["* text=auto eol=lf"];
+
+/// `existing` with the missing `wanted` lines appended, or `None` if every
+/// line is already there (compared after trimming whitespace). Same rules as
+/// [`gitignore`].
+pub fn gitattributes(existing: Option<&str>) -> Option<String> {
+    let wanted: Vec<String> = GITATTRIBUTES.iter().map(|s| (*s).to_owned()).collect();
+    gitignore(existing, &wanted)
+}
 
 /// `existing` with the missing `wanted` lines appended, or `None` if every
 /// line is already there (compared after trimming whitespace).
@@ -116,6 +129,17 @@ pub fn mise_toml(existing: Option<&str>, profile: &str) -> Result<MiseMerge> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    #[test]
+    fn gitattributes_appends_lf_once_and_keeps_order() {
+        let new = gitattributes(None).unwrap();
+        assert!(new.ends_with("* text=auto eol=lf\n"), "{new}");
+        let theirs = "*.png binary\n*.sh text eol=lf\n";
+        let merged = gitattributes(Some(theirs)).unwrap();
+        assert!(merged.starts_with(theirs), "never reordered: {merged}");
+        assert_eq!(gitattributes(Some(&merged)), None, "idempotent");
+    }
+
     use super::*;
 
     fn lines(v: &[&str]) -> Vec<String> {

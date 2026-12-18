@@ -155,6 +155,9 @@ pub struct State {
     pub mise_trusted: Option<bool>,
     /// Every pinned tool installed (`None`: unknown).
     pub mise_installed: Option<bool>,
+    /// `core.longpaths` in the repository's config (`None`: no repository
+    /// yet, or unset).
+    pub longpaths: Option<bool>,
     /// `None`: no repository yet.
     pub ledger: Option<LedgerState>,
     /// `None`: not checked yet (no repository). `Err`: (message, fix).
@@ -172,6 +175,8 @@ pub struct Ctx<'a> {
     pub machine_id: Option<String>,
     pub extra: Vec<String>,
     pub today: String,
+    /// Plan the Windows-only steps (`core.longpaths`).
+    pub windows: bool,
 }
 
 fn sidecar(path: &str) -> String {
@@ -355,6 +360,23 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
             "jj is colocated with git",
         )),
     }
+    // Windows: paths over 260 characters (deep node_modules, job
+    // workspaces) need git's long-path support (ADR 0038).
+    if ctx.windows {
+        if state.longpaths == Some(true) {
+            steps.push(Step::new(
+                "core.longpaths",
+                Status::AlreadyDone,
+                "git long paths are enabled",
+            ));
+        } else {
+            steps.push(Step::todo(
+                "core.longpaths",
+                "enable long paths in this repository's git config (Windows)",
+                Action::Run(exec::argv(&["git", "config", "core.longpaths", "true"])),
+            ));
+        }
+    }
 
     // 5. .gitignore.
     let wanted: Vec<String> = templates::ATELIER_GITIGNORE
@@ -378,6 +400,26 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
             ".gitignore",
             Status::AlreadyDone,
             "every line is present",
+        )),
+    }
+
+    // 5b. .gitattributes: LF in the repository and in working copies.
+    match merge::gitattributes(state.files.get(".gitattributes").map(String::as_str)) {
+        Some(content) => {
+            written.push(".gitattributes".into());
+            steps.push(Step::todo(
+                ".gitattributes",
+                "append `* text=auto eol=lf`",
+                Action::Write {
+                    path: ".gitattributes".into(),
+                    content,
+                },
+            ));
+        }
+        None => steps.push(Step::new(
+            ".gitattributes",
+            Status::AlreadyDone,
+            "line endings are set",
         )),
     }
 
@@ -515,6 +557,14 @@ fn inspect(dir: &Path, paths: &[String], runner: &Runner) -> State {
             Err(e) => LedgerState::Unreadable(e),
         });
         state.issues = Some(issue_check(dir));
+        state.longpaths = runner
+            .probe(
+                dir,
+                &exec::argv(&["git", "config", "--get", "core.longpaths"]),
+            )
+            .ok()
+            .filter(exec::Outcome::success)
+            .map(|o| o.stdout.trim() == "true");
     }
     state
 }
@@ -644,6 +694,7 @@ pub fn prepare(
     let mut paths: Vec<String> = vec![
         "mise.toml".into(),
         ".gitignore".into(),
+        ".gitattributes".into(),
         project::PROJECT.into(),
     ];
     for (p, _) in &outputs {
@@ -663,6 +714,7 @@ pub fn prepare(
         machine_id: inputs.machine_id.clone(),
         extra: inputs.extra.clone(),
         today: project::today(),
+        windows: cfg!(windows),
     };
     let (mut steps, mut warnings, sidecars) = build(&state, &ctx)?;
     let preflight = if errors.is_empty() {
@@ -774,7 +826,8 @@ pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<
                     fs::create_dir_all(parent).ctx(|| format!("creating {}", parent.display()))?;
                 }
                 log.push(format!("# wrote {path}"));
-                fs::write(&target, content)
+                // LF on every OS (ADR 0038), whatever the template's checkout.
+                fs::write(&target, content.replace("\r\n", "\n"))
                     .ctx(|| format!("writing {}", target.display()))
                     .map(|()| None)
             }
@@ -900,6 +953,7 @@ mod tests {
             machine_id: Some("m1".into()),
             extra: Vec::new(),
             today: "2026-12-18".into(),
+            windows: false,
         }
     }
 
@@ -936,6 +990,7 @@ mod tests {
                 "stack init",
                 "version control",
                 ".gitignore",
+                ".gitattributes",
                 "ledger",
                 "issues",
                 "AGENTS.md",
@@ -1041,10 +1096,24 @@ mod tests {
             ".gitignore".into(),
             "mise.local.toml\n.mise.local.toml\n".into(),
         );
+        state.files.insert(
+            ".gitattributes".into(),
+            "*.png binary\n* text=auto eol=lf\n".into(),
+        );
         let (steps, warnings, sidecars) = build(&state, &c).unwrap();
         assert_eq!(ids(&steps, Status::Todo), Vec::<String>::new());
         assert_eq!(steps.last().unwrap().detail, "nothing changed");
         assert!(warnings.is_empty() && sidecars.is_empty());
+
+        // Windows: long paths are a step of their own, done once.
+        let mut win = c.clone();
+        win.windows = true;
+        let (steps, _, _) = build(&state, &win).unwrap();
+        assert_eq!(ids(&steps, Status::Todo)[0], "core.longpaths");
+        state.longpaths = Some(true);
+        let (steps, _, _) = build(&state, &win).unwrap();
+        assert_eq!(ids(&steps, Status::Todo), Vec::<String>::new());
+        assert!(ids(&steps, Status::AlreadyDone).contains(&"core.longpaths".to_owned()));
 
         // Something missing (no machine id last time): only that, plus the log.
         state.ledger = Some(LedgerState::NotInitialized);

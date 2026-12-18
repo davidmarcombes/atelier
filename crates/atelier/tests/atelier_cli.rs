@@ -314,6 +314,22 @@ fn init_twice_is_a_no_op() {
     };
     let dir = env.root.join("proj");
     env.init(&dir, &["--stack", "none"]);
+    // ADR 0038: LF everywhere, long paths on Windows.
+    let attrs = std::fs::read_to_string(dir.join(".gitattributes")).unwrap();
+    assert!(attrs.contains("* text=auto eol=lf"), "{attrs}");
+    for f in [
+        "AGENTS.md",
+        ".gitignore",
+        ".gitattributes",
+        ".atelier/project.toml",
+    ] {
+        let bytes = std::fs::read(dir.join(f)).unwrap();
+        assert!(!bytes.contains(&b'\r'), "CR in {f}");
+    }
+    if cfg!(windows) {
+        let v = env.tool("git", &dir, &["config", "--get", "core.longpaths"]);
+        assert_eq!(v.trim(), "true");
+    }
     let before = env.tool(
         "jj",
         &dir,

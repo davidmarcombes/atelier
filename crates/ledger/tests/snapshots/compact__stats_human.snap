@@ -1,0 +1,7 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: human.stdout
+---
+harness                         model   cand  gates  prom  del  conf  sum(cost_usd)       median(tokens_in+tokens_out)
+claude-code@2.3/atelier-min-v1  (none)  1     0/1    0     1    0     - (n=0, 1 invalid)  330 (n=1)
+claude-code@2.3/atelier-min-v1  opus    1     1/1    1     0    0     0.5 (n=1)           110 (n=1)

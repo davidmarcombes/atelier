@@ -9,14 +9,16 @@ pub mod commands;
 pub mod event;
 pub mod query;
 pub mod state;
+pub mod stats;
 pub mod store;
 pub mod sync;
+pub mod wellknown;
 
 use std::path::PathBuf;
 
 use crate::event::{MachineId, Oid};
 
-/// Library error type. The binary wraps it with `anyhow`.
+/// Library error type. [`Error::kind`] is its stable class in `--json` and compact output.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("unsupported event schema version {0} (this build reads v1)")]
@@ -132,6 +134,45 @@ pub enum Error {
 
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("stats: {0}")]
+    InvalidStats(String),
+}
+
+impl Error {
+    /// Stable error class for `--json` and compact output.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Error::UnsupportedVersion(_) => "unsupported-version",
+            Error::InvalidOid(_) => "invalid-oid",
+            Error::InvalidMachineId(_) => "invalid-machine-id",
+            Error::InvalidMeta(_) => "invalid-meta",
+            Error::InvalidRemote(_) => "invalid-remote",
+            Error::NoRepository(_) => "not-a-repo",
+            Error::NotInitialized => "not-initialized",
+            Error::AlreadyInitialized(_) => "already-initialized",
+            Error::MachineIdInUse(_) => "machine-id-in-use",
+            Error::MachineIdDiverged(_) => "machine-id-diverged",
+            Error::NotATree(_) => "not-a-tree",
+            Error::NotACommit(_) => "not-a-commit",
+            Error::UnknownCandidate(_) => "unknown-candidate",
+            Error::InvalidResolves { .. } => "invalid-resolves",
+            Error::PinMismatch(_) => "pin-mismatch",
+            Error::MissingBlob(_) => "missing-blob",
+            Error::CorruptEvent { .. } => "corrupt-event",
+            Error::WrongMachine { .. } => "wrong-machine",
+            Error::LockTimeout { .. } => "lock-timeout",
+            Error::EventsDiverged(_) => "events-diverged",
+            Error::Concurrent(_) => "concurrent",
+            Error::GitCommand { .. } => "git-failed",
+            Error::PushRejected(_) => "push-rejected",
+            Error::Git { .. } => "git",
+            Error::Io { .. } => "io",
+            Error::Cache(_) => "cache",
+            Error::Json(_) => "json",
+            Error::InvalidStats(_) => "invalid-stats",
+        }
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -1,0 +1,13 @@
+[package]
+name = "cliout"
+description = "Output conventions shared by the atelier CLIs (see docs/cli-conventions.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+
+[lints]
+workspace = true

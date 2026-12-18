@@ -1,0 +1,13 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: writes.concat()
+---
+alpha	<ULID>
+<ULID>	f02dd77b	bug:1
+<ULID>	f02dd77b	test	pass
+<ULID>	3e743c7a	bug:1
+warning	malformed	--meta cost_usd: expected a decimal ≥ 0
+warning	missing-base	no --meta base=<commit>: this candidate can't be replayed later
+<ULID>	3e743c7a	test	fail
+<ULID>	f02dd77b	<C1>
+<ULID>	3e743c7a

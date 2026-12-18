@@ -1,5 +1,6 @@
 //! Command handlers. Each returns an [`Output`]: one JSON document (for
-//! `--json`) and its human rendering, both built from `Serialize` types.
+//! `--format json`), its human rendering, and its compact rendering
+//! (docs/cli-conventions.md; field orders in docs/ledger-spec.md §8).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -7,10 +8,12 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use ulid::Ulid;
 
+use cliout::{flag, list, opt, push, short};
+
 use crate::cache::Cache;
 use crate::cli::{
     AttestArgs, DeleteArgs, GcArgs, InitArgs, LogArgs, MetaArgs, MetaSource, PromoteArgs,
-    RecordArgs, ShowArgs, StatusArgs, SyncArgs, WhyArgs,
+    RecordArgs, ShowArgs, StatsArgs, StatusArgs, SyncArgs, WhyArgs,
 };
 use crate::event::{
     Attest, Delete, Event, Init, MachineId, Meta, MetaValue, Oid, Op, Promote, Record,
@@ -18,20 +21,27 @@ use crate::event::{
 use crate::state::{self, Candidate, Conflict, State};
 use crate::store::{self, LEDGER_REF, Lock, REMOTE_TRACKING_PREFIX, Store, pin_ref};
 use crate::sync::{self, SyncOptions};
-use crate::{Error, Result};
+use crate::wellknown::{self, Warning};
+use crate::{Error, Result, stats};
 
 /// What a command produced.
 pub struct Output {
     /// One JSON document, fields in declaration order.
     pub json: String,
     pub human: String,
+    /// Compact lines, each ending in a newline.
+    pub compact: String,
+    /// Printed on stderr (human, compact); already inside `json`.
+    pub warnings: Vec<Warning>,
 }
 
 impl Output {
-    fn new<T: Serialize>(value: &T, human: String) -> Result<Output> {
+    fn new<T: Serialize>(value: &T, human: String, compact: String) -> Result<Output> {
         Ok(Output {
             json: serde_json::to_string(value)?,
             human,
+            compact,
+            warnings: Vec::new(),
         })
     }
 }
@@ -60,9 +70,17 @@ struct Written<'a> {
     event: &'a Event,
 }
 
-fn append(store: &Store, lock: &Lock, event: &Event, human: String) -> Result<Output> {
+fn append(
+    store: &Store,
+    lock: &Lock,
+    event: &Event,
+    human: String,
+    compact: &[&str],
+) -> Result<Output> {
     store.append_pending(lock, event)?;
-    Output::new(&Written { event }, human)
+    let mut line = String::new();
+    push(&mut line, compact);
+    Output::new(&Written { event }, human, line)
 }
 
 pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
@@ -83,7 +101,15 @@ pub fn init(store: &Store, args: &InitArgs) -> Result<Output> {
         args.machine,
         store.paths.root.display()
     );
-    append(store, &lock, &event, human)
+    let id = event.id.to_string();
+    append(store, &lock, &event, human, &[args.machine.as_str(), &id])
+}
+
+/// `record`'s JSON: the event and the well-known-key warnings.
+#[derive(Serialize)]
+struct Recorded<'a> {
+    event: &'a Event,
+    warnings: &'a [Warning],
 }
 
 pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
@@ -91,6 +117,7 @@ pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
     let me = store.require_machine()?;
     let r = store.resolve(&args.candidate)?;
     let meta = build_meta(store, &args.meta)?;
+    let warnings = wellknown::validate(&meta);
     store.pin(&r.tree)?;
     let event = Event::new(
         me,
@@ -102,7 +129,27 @@ pub fn record(store: &Store, args: &RecordArgs) -> Result<Output> {
         }),
     );
     let human = format!("recorded {}", r.tree);
-    append(store, &lock, &event, human)
+    store.append_pending(&lock, &event)?;
+    let mut compact = String::new();
+    let id = event.id.to_string();
+    push(
+        &mut compact,
+        &[
+            id.as_str(),
+            short(r.tree.as_str()),
+            opt(args.group.as_deref()),
+        ],
+    );
+    let mut out = Output::new(
+        &Recorded {
+            event: &event,
+            warnings: &warnings,
+        },
+        human,
+        compact,
+    )?;
+    out.warnings = warnings;
+    Ok(out)
 }
 
 pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
@@ -123,7 +170,14 @@ pub fn attest(store: &Store, args: &AttestArgs) -> Result<Output> {
         }),
     );
     let human = format!("attested {} {}: {}", tree, args.check, outcome_str(outcome));
-    append(store, &lock, &event, human)
+    let id = event.id.to_string();
+    let fields = [
+        id.as_str(),
+        short(tree.as_str()),
+        &args.check,
+        outcome_str(outcome),
+    ];
+    append(store, &lock, &event, human, &fields)
 }
 
 pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
@@ -151,7 +205,9 @@ pub fn promote(store: &Store, args: &PromoteArgs) -> Result<Output> {
         }),
     );
     let human = format!("promoted {} as {}", r.tree, commit);
-    append(store, &lock, &event, human)
+    let id = event.id.to_string();
+    let fields = [id.as_str(), short(r.tree.as_str()), short(commit.as_str())];
+    append(store, &lock, &event, human, &fields)
 }
 
 pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
@@ -172,7 +228,14 @@ pub fn delete(store: &Store, args: &DeleteArgs) -> Result<Output> {
         }),
     );
     let human = format!("deleted {tree} (pin dropped by the next `ledger gc`)");
-    append(store, &lock, &event, human)
+    let id = event.id.to_string();
+    append(
+        store,
+        &lock,
+        &event,
+        human,
+        &[id.as_str(), short(tree.as_str())],
+    )
 }
 
 // ---- readers ------------------------------------------------------------------------
@@ -238,6 +301,13 @@ pub fn log(store: &Store, args: &LogArgs) -> Result<Output> {
         .filter(|c| group_trees.as_ref().is_none_or(|ts| ts.contains(&c.tree)))
         .collect();
     write_conflicts(&mut human, &shown_conflicts);
+    let mut compact = String::new();
+    for e in &selected {
+        compact_event(&mut compact, e, pending.contains(&e.id));
+    }
+    for c in &shown_conflicts {
+        compact_conflict(&mut compact, c);
+    }
 
     let report = LogReport {
         events: selected
@@ -249,7 +319,7 @@ pub fn log(store: &Store, args: &LogArgs) -> Result<Output> {
             .collect(),
         conflicts: shown_conflicts,
     };
-    Output::new(&report, human.trim_end().to_owned())
+    Output::new(&report, human.trim_end().to_owned(), compact)
 }
 
 #[derive(Serialize)]
@@ -312,7 +382,9 @@ pub fn show(store: &Store, args: &ShowArgs) -> Result<Output> {
     let report = candidate_report(store, &events, &pending, &tree)?;
     let mut human = String::new();
     render_candidate(&mut human, &report);
-    Output::new(&report, human.trim_end().to_owned())
+    let mut compact = String::new();
+    compact_candidate(&mut compact, &report);
+    Output::new(&report, human.trim_end().to_owned(), compact)
 }
 
 /// The `why` report: which candidates a commit came from.
@@ -379,7 +451,12 @@ pub fn why(store: &Store, args: &WhyArgs) -> Result<Output> {
             }
         }
     }
-    Output::new(&report, human.trim_end().to_owned())
+    let mut compact = String::new();
+    push(&mut compact, &["via", via.unwrap_or("-")]);
+    for c in candidates {
+        compact_candidate(&mut compact, c);
+    }
+    Output::new(&report, human.trim_end().to_owned(), compact)
 }
 
 /// The `status` report.
@@ -488,7 +565,7 @@ pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
     );
     let _ = writeln!(h, "pins:     {}", report.pins);
     write_conflicts(&mut h, &report.conflicts);
-    Output::new(&report, h.trim_end().to_owned())
+    Output::new(&report, h.trim_end().to_owned(), compact_status(&report))
 }
 
 // ---- sync / gc ------------------------------------------------------------------------
@@ -529,7 +606,35 @@ pub fn sync(store: &Store, args: &SyncArgs) -> Result<Output> {
         report.after.as_ref().map_or("(none)", Oid::as_str)
     );
     write_conflicts(&mut h, &report.conflicts);
-    Output::new(&report, h.trim_end().to_owned())
+    let mut c = String::new();
+    let merge = match report.merge {
+        Some(sync::MergeKind::Merge) => "merge",
+        Some(sync::MergeKind::FastForward) => "fast-forward",
+        _ if report.remote.is_some() => "up-to-date",
+        _ => "-",
+    };
+    let n = |v: usize| v.to_string();
+    push(&mut c, &["folded", &n(report.folded)]);
+    push(&mut c, &["remote", opt(report.remote.as_deref())]);
+    push(&mut c, &["merge", merge]);
+    push(&mut c, &["pushed", flag(report.pushed)]);
+    push(&mut c, &["pins_fetched", &n(report.pins_fetched)]);
+    push(&mut c, &["pins_pushed", &n(report.pins_pushed)]);
+    push(
+        &mut c,
+        &["pins_deleted_remotely", &n(report.pins_deleted_remotely)],
+    );
+    push(
+        &mut c,
+        &[
+            "ledger",
+            opt(report.after.as_ref().map(|o| short(o.as_str()))),
+        ],
+    );
+    for x in &report.conflicts {
+        compact_conflict(&mut c, x);
+    }
+    Output::new(&report, h.trim_end().to_owned(), c)
 }
 
 #[derive(Serialize)]
@@ -562,11 +667,15 @@ pub fn gc(store: &Store, args: &GcArgs) -> Result<Output> {
     for t in &dropped {
         let _ = writeln!(h, "  {t}");
     }
+    let mut compact = String::new();
+    for t in &dropped {
+        push(&mut compact, &[short(t.as_str())]);
+    }
     let report = GcReport {
         dry_run: args.dry_run,
         dropped,
     };
-    Output::new(&report, h.trim_end().to_owned())
+    Output::new(&report, h.trim_end().to_owned(), compact)
 }
 
 // ---- helpers ------------------------------------------------------------------------------
@@ -702,4 +811,224 @@ fn write_conflicts(out: &mut String, conflicts: &[Conflict]) {
             ids(&c.deleted_by)
         );
     }
+}
+
+// ---- compact rendering (docs/ledger-spec.md §8, "Compact output") ----------------------
+
+fn rfc3339(t: time::OffsetDateTime) -> String {
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// `event <id> <at> <machine> <op> <tree8|-> <detail> <pending>`.
+fn compact_event(out: &mut String, e: &Event, pending: bool) {
+    let detail = match &e.op {
+        Op::Init(_) => "-".to_owned(),
+        Op::Record(r) => opt(r.group.as_deref()).to_owned(),
+        Op::Attest(a) => format!("{}={}", a.check, outcome_str(a.outcome)),
+        Op::Promote(p) => short(p.commit.as_str()).to_owned(),
+        Op::Delete(d) => opt(d.reason.as_deref()).to_owned(),
+    };
+    let id = e.id.to_string();
+    push(
+        out,
+        &[
+            "event",
+            &id,
+            &rfc3339(e.at),
+            e.machine.as_str(),
+            e.op_name(),
+            opt(e.tree().map(|t| short(t.as_str()))),
+            &detail,
+            flag(pending),
+        ],
+    );
+}
+
+/// `conflict <tree8> <promote-ids> <delete-ids>`.
+fn compact_conflict(out: &mut String, c: &Conflict) {
+    let ids = |v: &[Ulid]| list(&v.iter().map(Ulid::to_string).collect::<Vec<_>>());
+    push(
+        out,
+        &[
+            "conflict",
+            short(c.tree.as_str()),
+            &ids(&c.promoted_by),
+            &ids(&c.deleted_by),
+        ],
+    );
+}
+
+/// `candidate <tree8> <state> <groups> <commits8> <pinned>`, then its
+/// `event` lines and its `conflict` line.
+fn compact_candidate(out: &mut String, r: &CandidateReport) {
+    let c = &r.candidate;
+    let groups: Vec<&str> = c.groups.iter().map(String::as_str).collect();
+    let commits: Vec<&str> = c.commits.iter().map(|o| short(o.as_str())).collect();
+    push(
+        out,
+        &[
+            "candidate",
+            short(c.tree.as_str()),
+            c.state.as_str(),
+            &list(&groups),
+            &list(&commits),
+            flag(r.pinned),
+        ],
+    );
+    for e in &r.events {
+        compact_event(out, &e.event, e.pending);
+    }
+    if let Some(x) = &r.conflict {
+        compact_conflict(out, x);
+    }
+}
+
+/// `<key> <value>` lines, then `conflict` lines.
+fn compact_status(r: &StatusReport) -> String {
+    let mut c = String::new();
+    push(
+        &mut c,
+        &["machine", opt(r.machine.as_ref().map(MachineId::as_str))],
+    );
+    push(&mut c, &["group", opt(r.group.as_deref())]);
+    push(&mut c, &["pending", &r.pending.to_string()]);
+    let synced = r.last_sync.as_ref().map(|s| rfc3339(s.at));
+    push(&mut c, &["last_sync", opt(synced.as_deref())]);
+    let remote = r.last_sync.as_ref().map(|s| s.remote.as_str());
+    push(&mut c, &["last_sync_remote", opt(remote)]);
+    push(
+        &mut c,
+        &["ledger", opt(r.ledger.as_ref().map(|o| short(o.as_str())))],
+    );
+    for (name, id) in &r.remotes {
+        push(
+            &mut c,
+            &[format!("remote.{name}").as_str(), short(id.as_str())],
+        );
+    }
+    for (state, n) in &r.candidates {
+        push(
+            &mut c,
+            &[format!("state.{}", state.as_str()).as_str(), &n.to_string()],
+        );
+    }
+    push(&mut c, &["pins", &r.pins.to_string()]);
+    for x in &r.conflicts {
+        compact_conflict(&mut c, x);
+    }
+    c
+}
+
+// ---- stats ---------------------------------------------------------------------------------
+
+/// `ledger stats`.
+pub fn stats(store: &Store, args: &StatsArgs) -> Result<Output> {
+    let q = args.query()?;
+    let report = stats::stats(store, &q)?;
+    Output::new(&report, stats_human(&report), stats_compact(&report))
+}
+
+/// A number with at most two decimals, trailing zeros dropped.
+pub fn number(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+fn stats_cell(v: &stats::Value) -> String {
+    let mut notes = vec![format!("n={}", v.n)];
+    if v.missing > 0 {
+        notes.push(format!("{} missing", v.missing));
+    }
+    if v.invalid > 0 {
+        notes.push(format!("{} invalid", v.invalid));
+    }
+    format!(
+        "{} ({})",
+        v.value.map_or("-".to_owned(), number),
+        notes.join(", ")
+    )
+}
+
+fn stats_human(r: &stats::Report) -> String {
+    if r.buckets.is_empty() {
+        return "no candidates match".to_owned();
+    }
+    let mut header: Vec<String> = r.by.clone();
+    header.extend(["cand", "gates", "prom", "del", "conf"].map(str::to_owned));
+    header.extend(
+        r.aggregates
+            .iter()
+            .map(|a| format!("{}({})", a.func.as_str(), a.expr)),
+    );
+    let rows: Vec<Vec<String>> = r
+        .buckets
+        .iter()
+        .map(|b| {
+            let mut row: Vec<String> =
+                r.by.iter()
+                    .map(|k| b.key[k].clone().unwrap_or_else(|| "(none)".to_owned()))
+                    .collect();
+            row.push(b.candidates.to_string());
+            row.push(format!("{}/{}", b.gates_passed, b.with_gates));
+            row.push(b.promoted.to_string());
+            row.push(b.deleted.to_string());
+            row.push(b.conflict.to_string());
+            row.extend(b.values.iter().map(stats_cell));
+            row
+        })
+        .collect();
+    let widths: Vec<usize> = (0..header.len())
+        .map(|i| {
+            rows.iter()
+                .map(|r| r[i].chars().count())
+                .chain([header[i].chars().count()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for row in std::iter::once(&header).chain(&rows) {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        let _ = writeln!(out, "{}", cells.join("  ").trim_end());
+    }
+    out.trim_end().to_owned()
+}
+
+/// `<by…> <candidates> <with_gates> <gates_passed> <promoted> <deleted>
+/// <conflict>`, then `<value> <n> <missing> <invalid>` per aggregate.
+fn stats_compact(r: &stats::Report) -> String {
+    let mut out = String::new();
+    for b in &r.buckets {
+        let mut f: Vec<String> =
+            r.by.iter()
+                .map(|k| b.key[k].clone().unwrap_or_else(|| "-".to_owned()))
+                .collect();
+        f.extend(
+            [
+                b.candidates,
+                b.with_gates,
+                b.gates_passed,
+                b.promoted,
+                b.deleted,
+                b.conflict,
+            ]
+            .map(|n| n.to_string()),
+        );
+        for v in &b.values {
+            f.push(v.value.map_or("-".to_owned(), number));
+            f.extend([v.n, v.missing, v.invalid].map(|n| n.to_string()));
+        }
+        push(&mut out, &f);
+    }
+    out
 }

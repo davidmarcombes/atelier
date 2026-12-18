@@ -11,7 +11,6 @@ publish = false
 # Every crate takes its dependencies from here with `dep = { workspace = true }`.
 # Adding one requires a stated reason: see agents/rust.md.
 [workspace.dependencies]
-anyhow = "1.0.105"
 clap = { version = "4.6", features = ["derive", "env"] }
 # `sha256`: the atelier repo itself uses SHA-256 object ids (ADR 0022).
 gix = { version = "0.91", features = ["sha256"] }
@@ -47,6 +46,8 @@ include_dir = "0.7.4"
 # Profile hash recorded in .atelier/project.toml (already in the tree via gix).
 sha2 = "0.11"
 
+# Test-only: snapshot tests of each CLI's compact output (docs/cli-conventions.md).
+insta = { version = "1.43", default-features = false }
 # Test-only: property-based tests of the invariants in agents/verification.md
 # (ADR 0027). No fork/timeout features: plain in-process runs.
 proptest = { version = "1.7", default-features = false, features = ["std"] }

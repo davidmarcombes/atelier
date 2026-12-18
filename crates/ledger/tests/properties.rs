@@ -345,3 +345,134 @@ proptest! {
         let _ = parse_lines(&bytes, "p", None);
     }
 }
+
+// ------------------------------------------------------------ stats and well-known keys
+
+/// Values a record's `cost`/`tok` keys take: absent, numeric (exact in
+/// binary, so sums don't depend on order), not numeric, or a blob.
+fn meta_value(choice: u8) -> Option<MetaValue> {
+    match choice % 6 {
+        0 => None,
+        1 => Some(MetaValue::Text("1".into())),
+        2 => Some(MetaValue::Text("2.5".into())),
+        3 => Some(MetaValue::Text("4".into())),
+        4 => Some(MetaValue::Text("n/a".into())),
+        _ => Some(MetaValue::Blob { blob: oid(COMMIT) }),
+    }
+}
+
+/// [`build`]'s events with varied record meta (`k`, `cost`, `tok`) and
+/// attestation outcomes, chosen by `salt`.
+fn enrich(events: Vec<Event>, salt: &[u8]) -> Vec<Event> {
+    let mut s = salt.iter().copied().cycle();
+    let mut next = move || s.next().unwrap_or(0);
+    events
+        .into_iter()
+        .map(|mut e| {
+            match &mut e.op {
+                Op::Record(r) => {
+                    for key in ["k", "cost", "tok"] {
+                        if let Some(v) = meta_value(next()) {
+                            let v = if key == "k" {
+                                MetaValue::Text(format!("v{}", next() % 2))
+                            } else {
+                                v
+                            };
+                            r.meta.insert(key.into(), v);
+                        }
+                    }
+                }
+                Op::Attest(a) => {
+                    ["test", "lint"][usize::from(next() % 2)].clone_into(&mut a.check);
+                    a.outcome = [Outcome::Pass, Outcome::Fail, Outcome::Skip, Outcome::Error]
+                        [usize::from(next() % 4)];
+                }
+                _ => {}
+            }
+            e
+        })
+        .collect()
+}
+
+fn stats_query(by: &[&str]) -> ledger::stats::Query {
+    use ledger::stats::{Aggregate, Func};
+    let aggs = [
+        (Func::Sum, "cost"),
+        (Func::Median, "cost"),
+        (Func::P90, "cost"),
+        (Func::Mean, "cost+tok"),
+    ];
+    ledger::stats::Query {
+        by: by.iter().map(|s| (*s).to_owned()).collect(),
+        require: vec!["test".into()],
+        aggregates: aggs
+            .iter()
+            .map(|(func, e)| Aggregate {
+                func: *func,
+                expr: e.parse().unwrap(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+const BYS: [&[&str]; 4] = [&[], &["k"], &["@group"], &["@machine", "k"]];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Buckets partition the record events; counts nest; a missing or invalid
+    /// value is counted, never treated as zero; order statistics lie within
+    /// the values.
+    #[test]
+    fn stats_partition_and_never_invent_values(
+        steps in prop::collection::vec(step(), 0..24),
+        salt in prop::collection::vec(any::<u8>(), 1..32),
+        by in 0..BYS.len(),
+    ) {
+        let events = enrich(build(&steps), &salt);
+        let records = events.iter().filter(|e| matches!(e.op, Op::Record(_))).count();
+        let r = ledger::stats::compute(&events, &stats_query(BYS[by]));
+        prop_assert_eq!(r.buckets.iter().map(|b| b.candidates).sum::<usize>(), records);
+        for b in &r.buckets {
+            prop_assert!(b.candidates > 0);
+            prop_assert!(b.gates_passed <= b.with_gates && b.with_gates <= b.candidates);
+            prop_assert!(b.promoted + b.deleted + b.conflict <= b.candidates);
+            for v in &b.values {
+                prop_assert_eq!(v.n + v.missing + v.invalid, b.candidates);
+                prop_assert_eq!(v.value.is_none(), v.n == 0);
+            }
+            let (sum, median, p90) = (b.values[0].value, b.values[1].value, b.values[2].value);
+            if let (Some(sum), Some(median), Some(p90)) = (sum, median, p90) {
+                prop_assert!(median <= p90 && p90 <= sum && (1.0..=4.0).contains(&median));
+            }
+        }
+    }
+
+    /// Like derived state, stats don't depend on how machines' files are
+    /// interleaved.
+    #[test]
+    fn stats_ignore_interleaving(
+        steps in prop::collection::vec(step(), 0..24),
+        salt in prop::collection::vec(any::<u8>(), 1..32),
+        choices in prop::collection::vec(any::<u8>(), 1..24),
+        by in 0..BYS.len(),
+    ) {
+        let events = enrich(build(&steps), &salt);
+        let other = interleave(&events, &choices);
+        let q = stats_query(BYS[by]);
+        let a = serde_json::to_value(ledger::stats::compute(&events, &q)).unwrap();
+        let b = serde_json::to_value(ledger::stats::compute(&other, &q)).unwrap();
+        prop_assert_eq!(a, b);
+    }
+
+    /// Counts round-trip; parsers and `validate` never panic on any meta.
+    #[test]
+    fn wellknown_parsers_are_total(n in any::<u64>(), s in any::<String>(), m in meta()) {
+        use ledger::wellknown;
+        prop_assert_eq!(wellknown::parse_count(&n.to_string()), Some(n));
+        let _ = (wellknown::parse_count(&s), wellknown::parse_decimal(&s), wellknown::parse_harness(&s));
+        let warnings = wellknown::validate(&m);
+        prop_assert_eq!(warnings.iter().filter(|w| w.class == "missing-base").count(), usize::from(!m.contains_key("base")));
+    }
+}

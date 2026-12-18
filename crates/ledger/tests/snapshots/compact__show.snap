@@ -1,0 +1,8 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: "f.compact(&[\"show\", \"HEAD~1\"])"
+---
+candidate	f02dd77b	promoted	bug:1	<C1>	1
+event	<ULID>	<AT>	alpha	record	f02dd77b	bug:1	1
+event	<ULID>	<AT>	alpha	attest	f02dd77b	test=pass	1
+event	<ULID>	<AT>	alpha	promote	f02dd77b	<C1>	1

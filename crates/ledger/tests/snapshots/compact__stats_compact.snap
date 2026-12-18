@@ -1,0 +1,6 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: f.compact(&args)
+---
+claude-code@2.3/atelier-min-v1	-	1	1	0	0	1	0	-	0	0	1	330	1	0	0
+claude-code@2.3/atelier-min-v1	opus	1	1	1	1	0	0	0.5	1	0	0	110	1	0	0

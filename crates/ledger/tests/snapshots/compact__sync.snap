@@ -1,0 +1,12 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: "normalize(&sync.stdout, &f.known)"
+---
+folded	7
+remote	-
+merge	-
+pushed	0
+pins_fetched	0
+pins_pushed	0
+pins_deleted_remotely	0
+ledger	<LEDGER>

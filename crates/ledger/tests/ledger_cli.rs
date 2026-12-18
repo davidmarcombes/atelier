@@ -332,13 +332,23 @@ fn show_unknown_candidate_fails() {
 fn human_output_and_errors() {
     let w = World::new("human");
     let a = w.clone("a");
-    let r = a.run(&["status"]);
+    let r = a.run(&["--format", "human", "status"]);
     assert!(r.ok);
     assert!(r.stdout.contains("not initialized"));
-    let r = a.run(&["record", "HEAD"]);
+    let r = a.run(&["--format", "human", "record", "HEAD"]);
     assert!(!r.ok);
     assert!(r.stdout.is_empty());
     assert!(r.stderr.starts_with("ledger: "), "{}", r.stderr);
+    // Not a terminal, no flag: compact, and errors as one tab-separated line.
+    let r = a.run(&["record", "HEAD"]);
+    assert!(!r.ok);
+    assert!(r.stdout.is_empty());
+    assert_eq!(
+        r.stderr.lines().collect::<Vec<_>>(),
+        [
+            "error\tnot-initialized\tledger is not initialized in this repository; run `ledger init --machine <id>`"
+        ]
+    );
 }
 
 // ---- sync (§7) -----------------------------------------------------------------------------
@@ -665,7 +675,11 @@ fn status_reports_last_online_sync() {
     let last = &a.ok(&["status"])["last_sync"];
     assert_eq!(last["remote"], "origin");
     assert!(last["at"].as_str().unwrap().ends_with('Z'));
-    assert!(a.run(&["status"]).stdout.contains("with origin"));
+    assert!(
+        a.run(&["--format", "human", "status"])
+            .stdout
+            .contains("with origin")
+    );
 }
 
 #[test]
@@ -684,8 +698,10 @@ fn writers_time_out_when_the_lock_is_held() {
         &[("LEDGER_LOCK_TIMEOUT", "1")],
     );
     assert!(!r.ok);
+    let err = &r.json()["error"];
+    assert_eq!(err["kind"], "lock-timeout");
     assert!(
-        r.json()["error"]
+        err["message"]
             .as_str()
             .unwrap()
             .contains("another ledger process holds")

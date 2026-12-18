@@ -203,7 +203,7 @@ impl Clone {
             "ledger {args:?} unexpectedly succeeded:\n{}",
             r.stdout
         );
-        r.json()["error"].as_str().unwrap().to_owned()
+        r.json()["error"]["message"].as_str().unwrap().to_owned()
     }
 
     /// `init` + a first commit-free sanity check.

@@ -1,0 +1,13 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: "f.compact(&[\"status\"])"
+---
+machine	alpha
+group	-
+pending	0
+last_sync	-
+last_sync_remote	-
+ledger	<LEDGER>
+state.promoted	1
+state.deleted	1
+pins	2

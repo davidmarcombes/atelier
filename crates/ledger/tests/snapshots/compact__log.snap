@@ -1,0 +1,11 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: "f.compact(&[\"log\"])"
+---
+event	<ULID>	<AT>	alpha	delete	3e743c7a	superseded	1
+event	<ULID>	<AT>	alpha	promote	f02dd77b	<C1>	1
+event	<ULID>	<AT>	alpha	attest	3e743c7a	test=fail	1
+event	<ULID>	<AT>	alpha	record	3e743c7a	bug:1	1
+event	<ULID>	<AT>	alpha	attest	f02dd77b	test=pass	1
+event	<ULID>	<AT>	alpha	record	f02dd77b	bug:1	1
+event	<ULID>	<AT>	alpha	init	-	-	1

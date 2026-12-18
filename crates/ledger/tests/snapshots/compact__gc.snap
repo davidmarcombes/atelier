@@ -1,0 +1,5 @@
+---
+source: crates/ledger/tests/compact.rs
+expression: "f.compact(&[\"gc\"])"
+---
+3e743c7a

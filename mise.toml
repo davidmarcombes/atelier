@@ -1,0 +1,7 @@
+# Tools the end-to-end tests drive, pinned to the versions in
+# templates/tools.toml. CI installs them with mise (ADR 0038); locally,
+# `mise install` does the same. Rust itself comes from rust-toolchain.toml.
+[tools]
+jj = "0.48.0"
+"github:git-bug/git-bug" = "0.12.0"
+gitleaks = "8.30.1"

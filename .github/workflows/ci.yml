@@ -1,4 +1,5 @@
-# Runs the same gates as `scripts/check.sh` on every push and pull request.
+# Runs the same gates as `scripts/check.sh` on every push and pull request,
+# on Windows and Linux (blocking) and macOS (non-blocking) [ADR 0038].
 name: ci
 
 on:
@@ -26,12 +27,38 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-machete
+      # jj, git-bug and gitleaks from mise.toml, so the end-to-end tests run
+      # instead of skipping. Their real bin dirs go on PATH, not mise shims:
+      # some tests run mise with an isolated data dir, where shims don't work.
+      - uses: jdx/mise-action@v5
+      - name: tools on PATH
+        shell: bash
+        run: mise bin-paths >> "$GITHUB_PATH"
       - name: gates
         shell: bash
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
           scripts/check.sh
+
+  # macOS: same build and tests, but not blocking (ADR 0038).
+  check-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mise-action@v5
+      - name: tools on PATH
+        run: mise bin-paths >> "$GITHUB_PATH"
+      - name: fmt, clippy, test
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
 
   # Fuzz targets (ADR 0028): a bounded run of each, from the committed seeds.
   fuzz:

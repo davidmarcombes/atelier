@@ -72,9 +72,17 @@ events (with group and meta), the attestations, and who promoted it.
 | `crates/ledger` | implemented: all commands, sync over git; unit and end-to-end tests |
 | `crates/issues` | implemented: planning on top of git-bug (relations, ready queue, validated labels), `issues-spec.md`, ADR 0025; SHA-1 repositories only |
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
+| `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
 | orchestrator | **planned**: drives jj, agents and checks, calls `ledger` and `issues`, triggers sync (ledger and `git bug pull`/`push`) |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
 
 **Issues ↔ ledger** is a convention, not a dependency: candidates for an
 issue are recorded with `ledger record --group bug:<short-id>` [ADR 0025].
+
+**Viewer ↔ everything** goes through files [ADR 0026]. `atelier-view` is a
+separate process that reads each tool's state through that tool's library
+crate and never parses their files itself. Its only write is creating an issue
+through `issues::api`. The tools don't know it exists. The orchestrator will
+publish live status as ephemeral files under `<git-common-dir>/atelier/runtime/`
+(`runtime-spec.md`); anything durable it produces goes to the ledger.

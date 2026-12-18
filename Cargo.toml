@@ -24,6 +24,18 @@ time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macr
 ulid = { version = "3.0", features = ["serde"] }
 # No blake3: blobs are addressed by their git blob id (ADR 0013).
 
+# atelier-view (ADR 0026): HTTP server, runtime, templates, file watching.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "original-uri"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+maud = { version = "0.28", features = ["axum"] }
+notify = "9.0"
+# Turns the change broadcast into an SSE stream.
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+# Access and CSRF tokens from the OS RNG (already in the tree via other crates).
+getrandom = "0.4"
+# Test-only: `ServiceExt::oneshot` for route tests.
+tower = { version = "0.5.3", features = ["util"] }
+
 # Lint policy: see agents/rust.md. `cargo clippy ... -D warnings` turns every
 # `warn` below into an error in the gates.
 [workspace.lints.rust]

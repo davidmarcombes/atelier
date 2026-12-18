@@ -123,6 +123,7 @@ as a blocker and have no other open (or missing) blocker.
 | 5 | id not found or ambiguous | `not-found`, `ambiguous` |
 | 6 | invalid request (title, cycle, second parent, closed issue, bad `-C`) | `invalid` |
 | 7 | git-bug failed unexpectedly, or printed something we can't parse | `git-bug-failed`, `bad-output` |
+| same as the cause | `new` created the issue, but adding its labels failed | `labels-after-create` |
 
 With `--json`, errors print on stdout as
 `{"error": {"kind": "...", "message": "...", "exit": N}}`. Without it they go to
@@ -180,11 +181,14 @@ most urgent `p:` label, or `null`. `labels` is every label, sorted.
 - Changing a label is not atomic either: there is no single add-and-remove
   call.
 - Modules: `gitbug` (the only subprocess caller), `model` and `graph` (pure),
-  `cli`.
+  `lint`, `api` (the library entry point: `Issues::open`, `load`, `create`,
+  `detail`, `watch_paths`), and `cli`, a thin layer over `api`. `atelier-view`
+  uses `api` only (`docs/viewer-spec.md`).
 
 ## 9. Planned, not implemented
 
-- `board --html`: a static HTML page of the issues.
+- `board --html`: a static HTML page of the issues. `atelier-view` covers
+  most of this need.
 - Sync: `issues` won't run `git bug pull` / `git bug push`. The orchestrator
   will, and it runs `git bug pull` after `jj git fetch` (jj deletes git-bug's
   `refs/remotes/<remote>/bugs/*` tracking refs, see the spike).

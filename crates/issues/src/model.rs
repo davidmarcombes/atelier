@@ -324,6 +324,14 @@ pub fn resolve_in<'a>(ids: &'a [String], query: &str) -> Result<&'a str> {
     }
 }
 
+/// `blocked-by:<64 hex>` → `blocked-by:<7 hex>` for display.
+pub fn display_label(label: &str) -> String {
+    match label.split_once(':') {
+        Some((p, v)) if is_full_id(v) => format!("{p}:{}", short(v)),
+        _ => label.to_owned(),
+    }
+}
+
 /// A title git-bug will store as one line.
 pub fn validate_title(title: &str) -> Result<()> {
     if title.trim().is_empty() {
@@ -438,6 +446,15 @@ mod tests {
         assert_eq!(resolve(&issues, "ccc").unwrap_err().kind(), "not-found");
         assert_eq!(resolve(&issues, "zz").unwrap_err().kind(), "not-found");
         assert_eq!(resolve(&issues, "").unwrap_err().kind(), "not-found");
+    }
+
+    #[test]
+    fn short_labels_for_display() {
+        assert_eq!(
+            display_label(&relation_label(Relation::Parent, &"a".repeat(ID_LEN))),
+            "parent:aaaaaaa"
+        );
+        assert_eq!(display_label("p:0"), "p:0");
     }
 
     #[test]

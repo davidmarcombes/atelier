@@ -199,6 +199,17 @@ impl GitBug {
         }
     }
 
+    /// git-bug run in `dir` using `program` (or the default lookup if `None`).
+    pub fn with_program(dir: &Path, program: Option<OsString>) -> GitBug {
+        match program {
+            Some(program) => GitBug {
+                program,
+                dir: dir.to_owned(),
+            },
+            None => GitBug::new(dir),
+        }
+    }
+
     pub fn program(&self) -> String {
         self.program.to_string_lossy().into_owned()
     }
@@ -231,6 +242,21 @@ impl GitBug {
         } else {
             Err(classify(args, out.status.code(), &stderr))
         }
+    }
+
+    /// Absolute path of the repository's common git directory (where
+    /// git-bug keeps `refs/bugs`). Runs `git rev-parse`.
+    pub fn git_common_dir(&self) -> Result<PathBuf> {
+        let out = Command::new("git")
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(Error::NotARepo);
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok(PathBuf::from(path))
     }
 
     /// The git-bug version, e.g. `0.12.0`.

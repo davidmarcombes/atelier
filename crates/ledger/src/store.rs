@@ -109,6 +109,14 @@ impl Store {
         Ok(Store { repo, paths })
     }
 
+    /// Open the repository containing `start` (same discovery as [`Store::open`]
+    /// without a git dir, but from `start` instead of the current directory).
+    pub fn discover_from(start: &Path) -> Result<Store> {
+        let repo = discover(start)?;
+        let paths = LocalPaths::new(repo.common_dir());
+        Ok(Store { repo, paths })
+    }
+
     // ---- local files -------------------------------------------------------
 
     /// This clone's machine id, if `init` ran.

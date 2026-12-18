@@ -23,6 +23,45 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
+/// Status of a relation target, which may not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefStatus {
+    Open,
+    Closed,
+    Missing,
+}
+
+impl RefStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RefStatus::Open => "open",
+            RefStatus::Closed => "closed",
+            RefStatus::Missing => "missing",
+        }
+    }
+}
+
+/// A relation target as shown to users.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRef {
+    pub id: String,
+    pub short: String,
+    /// `None` when the target does not exist.
+    pub title: Option<String>,
+    pub status: RefStatus,
+}
+
+/// Stored and computed relations of one issue (spec §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relations {
+    pub blocked_by: Vec<IssueRef>,
+    pub blocks: Vec<IssueRef>,
+    pub parent: Vec<IssueRef>,
+    pub children: Vec<IssueRef>,
+    pub found_in: Vec<IssueRef>,
+    pub discoveries: Vec<IssueRef>,
+}
+
 /// Sort key for "most urgent first, then oldest": `p:`, creation, id.
 /// Issues without a `p:` label sort after `p:3`.
 fn order_key(issue: &Issue) -> (u8, i64, u64, &str) {
@@ -68,6 +107,47 @@ impl Graph {
             .collect();
         out.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
         out
+    }
+
+    /// `id` as a reference, whether or not it exists.
+    pub fn reference(&self, id: &str) -> IssueRef {
+        match self.get(id) {
+            Some(i) => IssueRef {
+                id: i.id.clone(),
+                short: i.short().to_owned(),
+                title: Some(i.title.clone()),
+                status: if i.is_open() {
+                    RefStatus::Open
+                } else {
+                    RefStatus::Closed
+                },
+            },
+            None => IssueRef {
+                id: id.to_owned(),
+                short: model::short(id).to_owned(),
+                title: None,
+                status: RefStatus::Missing,
+            },
+        }
+    }
+
+    /// Stored relations of `issue` plus the computed reverse ones.
+    pub fn relations(&self, issue: &Issue) -> Relations {
+        let refs = |ids: &[String]| ids.iter().map(|id| self.reference(id)).collect();
+        let rev = |rel| {
+            self.reverse(rel, &issue.id)
+                .iter()
+                .map(|i| self.reference(&i.id))
+                .collect()
+        };
+        Relations {
+            blocked_by: refs(&issue.blocked_by),
+            blocks: rev(Relation::BlockedBy),
+            parent: refs(&issue.parents),
+            children: rev(Relation::Parent),
+            found_in: refs(&issue.found_in),
+            discoveries: rev(Relation::FoundIn),
+        }
     }
 
     /// `blocked-by` targets that still block: open, or unknown (a dangling id
@@ -336,6 +416,23 @@ mod tests {
         assert_eq!(names(&g.reverse(BlockedBy, &id("b"))), ["c"]);
         assert_eq!(names(&g.reverse(FoundIn, &id("c"))), ["b"]);
         assert!(g.reverse(FoundIn, &id("a")).is_empty());
+    }
+
+    #[test]
+    fn relations_have_target_statuses() {
+        let g = Graph::new(vec![
+            issue("a", Closed, 1, &[]),
+            issue("b", Open, 2, &[rel(BlockedBy, "a"), rel(BlockedBy, "9")]),
+            issue("c", Open, 3, &[rel(FoundIn, "b")]),
+        ]);
+        let r = g.relations(g.get(&id("b")).unwrap());
+        let st: Vec<RefStatus> = r.blocked_by.iter().map(|x| x.status).collect();
+        assert_eq!(st, [RefStatus::Missing, RefStatus::Closed]);
+        assert_eq!(r.blocked_by[0].title, None);
+        assert_eq!(r.discoveries[0].short, "ccccccc");
+        assert!(r.blocks.is_empty() && r.parent.is_empty());
+        let a = g.relations(g.get(&id("a")).unwrap());
+        assert_eq!(a.blocks[0].title.as_deref(), Some("b"));
     }
 
     #[test]

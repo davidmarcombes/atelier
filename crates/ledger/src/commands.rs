@@ -261,10 +261,11 @@ pub struct CandidateReport {
     pub events: Vec<LogEntry>,
 }
 
-fn candidate_report(
+/// Everything known about one candidate (the `show` report).
+pub fn candidate_report<S: std::hash::BuildHasher>(
     store: &Store,
     events: &[Event],
-    pending: &HashSet<Ulid>,
+    pending: &HashSet<Ulid, S>,
     tree: &Oid,
 ) -> Result<CandidateReport> {
     let mine: Vec<&Event> = events.iter().filter(|e| e.tree() == Some(tree)).collect();
@@ -314,17 +315,19 @@ pub fn show(store: &Store, args: &ShowArgs) -> Result<Output> {
     Output::new(&report, human.trim_end().to_owned())
 }
 
+/// The `why` report: which candidates a commit came from.
 #[derive(Serialize)]
-struct WhyReport {
-    commit: Oid,
+pub struct WhyReport {
+    pub commit: Oid,
     /// How the candidates were found: `promote` (a promote names this
     /// commit) or `tree` (same tree as a recorded candidate). `None` if unknown.
-    via: Option<&'static str>,
-    candidates: Vec<CandidateReport>,
+    pub via: Option<&'static str>,
+    pub candidates: Vec<CandidateReport>,
 }
 
-pub fn why(store: &Store, args: &WhyArgs) -> Result<Output> {
-    let commit = store.resolve_commit(&args.commit)?;
+/// Typed `why`: resolve `rev` to a commit and find its candidates.
+pub fn why_report(store: &Store, rev: &str) -> Result<WhyReport> {
+    let commit = store.resolve_commit(rev)?;
     let commit_tree = store.resolve(commit.as_str())?.tree;
     let (events, pending) = all_events(store)?;
     let promoted: BTreeSet<&Oid> = events
@@ -345,52 +348,62 @@ pub fn why(store: &Store, args: &WhyArgs) -> Result<Output> {
         .iter()
         .map(|t| candidate_report(store, &events, &pending, t))
         .collect::<Result<Vec<_>>>()?;
+    Ok(WhyReport {
+        commit,
+        via,
+        candidates,
+    })
+}
 
+pub fn why(store: &Store, args: &WhyArgs) -> Result<Output> {
+    let report = why_report(store, &args.commit)?;
+    let WhyReport {
+        commit,
+        via,
+        candidates,
+    } = &report;
     let mut human = String::new();
     match via {
         None => {
             let _ = writeln!(human, "no ledger facts about {commit}");
         }
         Some(v) => {
-            let how = if v == "promote" {
+            let how = if *v == "promote" {
                 "promoted as this commit"
             } else {
                 "same tree as this commit (no promote names it)"
             };
             let _ = writeln!(human, "{commit}: {how}");
-            for c in &candidates {
+            for c in candidates {
                 render_candidate(&mut human, c);
             }
         }
     }
-    let report = WhyReport {
-        commit,
-        via,
-        candidates,
-    };
     Output::new(&report, human.trim_end().to_owned())
 }
 
+/// The `status` report.
 #[derive(Serialize)]
-struct StatusReport {
-    machine: Option<MachineId>,
-    group: Option<String>,
-    pending: usize,
+pub struct StatusReport {
+    pub machine: Option<MachineId>,
+    pub group: Option<String>,
+    pub pending: usize,
     /// Last successful online sync (local; `None` = never).
-    last_sync: Option<store::LastSync>,
-    ledger: Option<Oid>,
-    remotes: BTreeMap<String, Oid>,
-    candidates: BTreeMap<State, usize>,
-    pins: usize,
-    conflicts: Vec<Conflict>,
+    pub last_sync: Option<store::LastSync>,
+    pub ledger: Option<Oid>,
+    pub remotes: BTreeMap<String, Oid>,
+    pub candidates: BTreeMap<State, usize>,
+    pub pins: usize,
+    pub conflicts: Vec<Conflict>,
 }
 
-pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
+/// Typed `status`, optionally restricted to one group.
+pub fn status_report(store: &Store, group: Option<&str>) -> Result<StatusReport> {
     let machine = store.machine()?;
     let pending_count = store.read_pending()?.len();
     let (events, _) = all_events(store)?;
     let candidates = state::candidates(&events);
-    let in_group = |c: &Candidate| args.group.as_ref().is_none_or(|g| c.groups.contains(g));
+    let in_group = |c: &Candidate| group.is_none_or(|g| c.groups.contains(g));
     let mut counts: BTreeMap<State, usize> = BTreeMap::new();
     for c in candidates.values().filter(|c| in_group(c)) {
         *counts.entry(c.state).or_default() += 1;
@@ -408,9 +421,9 @@ pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
                 .map(|r| (r.to_owned(), id))
         })
         .collect();
-    let report = StatusReport {
+    Ok(StatusReport {
         machine,
-        group: args.group.clone(),
+        group: group.map(str::to_owned),
         pending: pending_count,
         last_sync: store.last_sync()?,
         ledger: store.ref_id(LEDGER_REF)?,
@@ -418,7 +431,11 @@ pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
         candidates: counts,
         pins: store.pins()?.len(),
         conflicts,
-    };
+    })
+}
+
+pub fn status(store: &Store, args: &StatusArgs) -> Result<Output> {
+    let report = status_report(store, args.group.as_deref())?;
 
     let mut h = String::new();
     match &report.machine {

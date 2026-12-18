@@ -295,6 +295,17 @@ Ledger commits are written as `ledger <machine-id@ledger.invalid>`, not as the
 user, and their messages say what they did (`ledger: fold N event(s) from M`,
 `ledger: merge R into M`). Event `at` is truncated to whole seconds.
 
+### Library
+
+The crate is also a library. Besides the command functions, `ledger::query`
+serves read-only callers such as `atelier-view` (`docs/viewer-spec.md`):
+`setup` (is the ledger initialised? never creates anything), `Snapshot`
+(all events, per-group summaries, per-candidate reports), `main_base` (the tip
+of `main`, else `master`), `diff_trees` (structured unified diffs, blobs over
+1 MiB or binary are not diffed), `referenced_blob` and `watch_paths`.
+`commands::why_report` and `commands::status_report` return what `why` and
+`status` print. Readers never write.
+
 ## 9. Open questions
 
 - **Blob retention.** Blobs of deleted candidates stay in `blobs/` forever.

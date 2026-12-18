@@ -6,7 +6,8 @@ agents on artisan-scale projects.
 **Status:** the `ledger` CLI is implemented (all 11 commands, multi-machine
 sync), with unit and end-to-end tests. `issues`, a planning layer on top of
 [git-bug](https://github.com/git-bug/git-bug), adds relations, a ready queue
-and validated labels (SHA-1 repositories only, for now). The orchestrator is next.
+and validated labels (SHA-1 repositories only, for now). `atelier-view` is a
+local web UI over both. The orchestrator is next.
 
 ## The three layers
 
@@ -30,7 +31,8 @@ AGENTS.md / CLAUDE.md   instructions for coding agents (CLAUDE.md just imports A
 agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
-docs/                   architecture, ledger and issues specs (draft), ADRs
+crates/viewer/          atelier-view: local web UI over ledger and issues
+docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
 deny.toml               cargo-deny policy (advisories, licenses, sources)
 .github/workflows/      CI: runs scripts/check.sh on Linux and Windows
@@ -46,7 +48,11 @@ MSVC build tools).
 cargo build
 cargo run -p ledger -- --help
 cargo run -p issues -- --help
+cargo run -p viewer --bin atelier-view -- --repo <dir>   # then open the printed URL
 ```
+
+`atelier-view` listens on `127.0.0.1:7777` only and prints a one-time URL with
+a token; see [docs/viewer-spec.md](docs/viewer-spec.md).
 
 `issues` needs [git-bug](https://github.com/git-bug/git-bug/releases) 0.12.0 on
 `PATH` (or `ISSUES_GIT_BUG` pointing at it). Its integration tests are

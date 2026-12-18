@@ -1,14 +1,19 @@
 //! `issues`: planning on top of git-bug (relations, a ready queue, validated
 //! labels). See `docs/issues-spec.md`.
 //!
-//! - [`gitbug`] is the only module that runs a subprocess (`git-bug`).
+//! - [`gitbug`] is the only module that runs a subprocess (`git-bug`, and
+//!   `git rev-parse` to locate the git directory).
 //! - [`model`] and [`graph`] are pure: they turn parsed git-bug data into
 //!   issues with typed fields and compute relations over them.
+//! - [`api`] is the typed surface for other programs (CLI, viewer).
+//! - [`lint`] is pure: convention checks.
 //! - [`cli`] parses arguments and formats human and `--json` output.
 
+pub mod api;
 pub mod cli;
 pub mod gitbug;
 pub mod graph;
+pub mod lint;
 pub mod model;
 
 /// Everything that can go wrong, grouped by exit code (spec §6).
@@ -58,6 +63,10 @@ pub enum Error {
     #[error("unexpected git-bug output for `{what}`: {detail}")]
     BadOutput { what: String, detail: String },
 
+    /// `new` created the issue but could not add its labels.
+    #[error("created {short}, but adding its labels failed (run `issues lint`): {source}")]
+    LabelsAfterCreate { short: String, source: Box<Error> },
+
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -72,6 +81,7 @@ impl Error {
             Error::NotFound(_) | Error::Ambiguous { .. } => 5,
             Error::Invalid(_) => 6,
             Error::GitBugFailed { .. } | Error::BadOutput { .. } => 7,
+            Error::LabelsAfterCreate { source, .. } => source.exit_code(),
         }
     }
 
@@ -89,6 +99,7 @@ impl Error {
             Error::GitBugFailed { .. } => "git-bug-failed",
             Error::BadOutput { .. } => "bad-output",
             Error::Io(_) => "io",
+            Error::LabelsAfterCreate { .. } => "labels-after-create",
         }
     }
 }

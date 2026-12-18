@@ -1,0 +1,33 @@
+[package]
+name = "viewer"
+description = "atelier-view: local web UI over the workshop's tools (see docs/viewer-spec.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "atelier-view"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+clap = { workspace = true }
+getrandom = { workspace = true }
+issues = { path = "../issues" }
+ledger = { path = "../ledger" }
+maud = { workspace = true }
+serde = { workspace = true }
+notify = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+
+[lints]
+workspace = true

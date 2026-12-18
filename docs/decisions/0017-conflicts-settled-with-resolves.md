@@ -1,6 +1,6 @@
 # 0017. Conflicts are settled with an explicit `resolves` field
 
-- Status: Accepted
+- Status: Superseded by 0027
 - Date: 2026-12-17
 
 ## Context

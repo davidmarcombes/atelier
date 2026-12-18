@@ -132,14 +132,15 @@ A candidate's state is computed, never stored:
 
 - `recorded`: at least one `record` event and no effective decision.
 - To find the **effective decisions** for a tree, take its `promote` and
-  `delete` events and then [0017]:
-  1. drop every event whose id appears in the `resolves` of another event for
-     the same tree;
-  2. for each machine, keep only the last remaining decision in that machine's
-     file order. A later decision supersedes an earlier one; `at` is not used.
+  `delete` events and then [0017, 0027]:
+  1. for each machine, keep only its last decision in that machine's file
+     order. A later decision supersedes an earlier one; `at` is not used;
+  2. drop every decision kept in step 1 whose id appears in the `resolves` of
+     another event for the same tree. That machine then has no effective
+     decision: its superseded decisions never come back.
 - `promoted` / `deleted`: every effective decision is a `promote` / `delete`.
 - **conflict**: the effective decisions include both a `promote` and a
-  `delete`, which after step 2 means they come from different machines.
+  `delete`, which after step 1 means they come from different machines.
   `status` and `log` report it, and `log --conflicts` lists only these
   candidates. It is never resolved automatically [0012]. Someone settles it by
   writing a `promote` or `delete` with `--resolves <id>` for each opposing

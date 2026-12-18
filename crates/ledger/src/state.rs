@@ -108,8 +108,9 @@ pub fn candidate(tree: &Oid, events: &[&Event]) -> Candidate {
     }
 }
 
-/// Spec §4: drop decisions named in any `resolves`, then keep the last
-/// remaining decision per machine.
+/// Spec §4: keep the last decision per machine, then drop those named in
+/// any `resolves` (ADR 0027). In that order, resolving a machine's current
+/// decision clears that machine; its superseded decisions never come back.
 pub fn effective_decisions<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
     let resolved: HashSet<Ulid> = events
         .iter()
@@ -122,11 +123,13 @@ pub fn effective_decisions<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
         .collect();
     let mut last: BTreeMap<&crate::event::MachineId, &'a Event> = BTreeMap::new();
     for e in events {
-        if matches!(e.op, Op::Promote(_) | Op::Delete(_)) && !resolved.contains(&e.id) {
+        if matches!(e.op, Op::Promote(_) | Op::Delete(_)) {
             last.insert(&e.machine, e);
         }
     }
-    last.into_values().collect()
+    last.into_values()
+        .filter(|e| !resolved.contains(&e.id))
+        .collect()
 }
 
 pub fn conflict_of(events: &[&Event], tree: &Oid) -> Option<Conflict> {
@@ -307,6 +310,25 @@ mod tests {
         ];
         assert_eq!(state(&evs), State::Conflict);
         assert_eq!(conflicts(&evs)[0].promoted_by, [Ulid::from(4)]);
+    }
+
+    /// ADR 0027: settling the conflict as reported must not bring back a
+    /// decision the same machine had already superseded.
+    #[test]
+    fn resolving_does_not_resurrect_superseded_decisions() {
+        let evs = [
+            record(1, "a", None),
+            promote(2, "a", &[]),
+            delete(3, "b", &[]),
+            delete(4, "b", &[]),
+        ];
+        assert_eq!(conflicts(&evs)[0].deleted_by, [Ulid::from(4)]);
+        let mut settled = evs.to_vec();
+        settled.push(promote(5, "a", &[4]));
+        assert_eq!(state(&settled), State::Promoted);
+        // A later decision by the same machine still counts.
+        settled.push(delete(6, "b", &[]));
+        assert_eq!(state(&settled), State::Conflict);
     }
 
     #[test]

@@ -46,6 +46,16 @@ would make it work; nothing silently degrades.
 - **Line endings.** `atelier init` writes `* text=auto eol=lf` to
   `.gitattributes` and, on Windows, `core.longpaths=true`; templates and
   generated files are LF.
+- **Workers elsewhere.** A harness profile may set `sandbox.workspace_root`
+  (where workspaces go, as the worker sees it) and, when that isn't a path
+  on this machine, `sandbox.host_root` (e.g. `\\wsl$\<distro>\…`). Both
+  are validated when the profile is loaded; `host_root`'s reachability when
+  a job starts and in `atelier doctor`. Example profiles for bwrap, podman
+  and a WSL worker are shipped commented, not loaded.
+- **Saying what works.** `atelier doctor` has a "This machine" section: OS,
+  detach, cancel, process trees, sandbox per profile, long paths, `which`
+  for every tool. A capability that is unavailable makes the command that
+  needs it fail with `unsupported` and the reason.
 - **CI** runs fmt, clippy and the tests on `windows-latest` and
   `ubuntu-latest` (macOS non-blocking), with jj and git-bug installed so the
   end-to-end tests run instead of skipping.

@@ -21,7 +21,8 @@
     prompt.md             the rendered prompt given to the agent
     out.log               agent and gates output, append-only, for tailing
     gates.json            stdout of `gates run --format json`
-    exec.log              stdout/stderr of a detached job process (unix)
+    exec.log              stdout/stderr of a detached job process
+    cancel                present once `atelier cancel` asked the job to stop
     result.json           final result; present once the job is finished
 ```
 
@@ -37,13 +38,18 @@ a repository share one runtime directory.
    through the `issues` library.
 3. **Writers.** A job's directory is written by the job's own process while it
    holds `jobs/<id>/lock`. The only other writers are `atelier cancel` and
-   `atelier jobs clean`, and only for a job whose lock is free (its process is
-   gone): they finish it as `cancelled` or `failed`. `state.json` and
+   `atelier jobs clean`: `cancel` creates the empty `cancel` file of a
+   running job, and both finish a job whose lock is free (its process is
+   gone) as `cancelled` or `failed`. The lock's handle is never inherited
+   by the agent or the gates, so a job whose process died is lost even if
+   its agent lives on. `state.json` and
    `events.jsonl` are written by any of these, always under `state.lock`.
    Readers never lock or modify anything.
 4. `state.json`, `job.json` and `result.json` are written to a temporary file in
-   the same directory, fsynced, then renamed over the old one. Readers never
-   see a partial file.
+   the same directory, fsynced, then renamed over the old one
+   (`ledger::files::write_atomic`; on Windows the rename is retried with
+   bounded backoff while a reader holds the file open). Readers never see a
+   partial file, and retry a failed read once [0038].
 5. `events.jsonl` gets whole lines only, each ending with `\n`. A reader
    ignores a final line without `\n`. When the file exceeds 10 MiB, the writer
    renames it to `events.1.jsonl` (replacing the old one) and starts a new file.
@@ -53,6 +59,10 @@ a repository share one runtime directory.
 7. Times are RFC 3339 UTC strings, like the ledger.
 8. `<job-id>` is `YYYYMMDD-HHMMSS-xxxx` (UTC creation time, 4 hex digits).
    Commands accept the full id, a unique prefix or a unique suffix.
+9. Paths in the JSON files (`workspace`, `spec.prompt_file`) use `/` and are
+   relative to the repository root, so a runtime directory reads the same on
+   every OS. A path on another drive (Windows) stays absolute, still with
+   `/`.
 
 ## Liveness: running, lost, finished
 
@@ -84,7 +94,7 @@ stops its issue, and removes its directory and workspace.
                "key": "claude-code@2.1.285/claude-code-default", "sandboxed": false },
   "model": "sonnet",
   "base": "8f17b404c909a9e1b86fd85b9cb4baf457fdcae0",
-  "workspace": "/home/me/src/shop-ws/20261218-154123-3b24",
+  "workspace": "../shop-ws/20261218-154123-3b24",
   "pid": 39756,
   "agent_pid": 39770,
   "created": "2026-12-18T15:41:23.650Z",
@@ -101,7 +111,8 @@ stops its issue, and removes its directory and workspace.
 `spec` is the request as given; the other fields are what it resolved to.
 `workspace` is computed when the job is created; `issue`, `harness.key` and
 `base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
-process group). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,
+process group; on Windows its tree is the Job Object
+`atelier-<job-id>-child`). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,
 `record`, `gating`, `finish`.
 
 ## `result.json` (v1)
@@ -211,12 +222,21 @@ viewer's efficiency page read them from there.
 
 ## Platforms
 
-Foreground `atelier run`, `jobs`, `wait`, `logs`, `status` and `jobs clean`
-work everywhere. `--detach` and `cancel` are unix-only in v1: they rely on
-process groups and signals. On Windows the timeout kills the agent's tree with
-`taskkill /T /F`. A Windows Job Object (children killed when the job handle
-closes) is the better later option and would make `--detach` and `cancel`
-possible there too.
+Every command works on Linux, macOS and Windows [0038]. The OS differences
+live in `crates/atelier/src/proc/` (one interface, a unix and a Windows
+module) and, for the Windows calls themselves, `crates/winproc`:
+
+| | unix | Windows |
+|---|---|---|
+| detach | own session (`setsid`, called by the child) | no console window, own process group, named Job Object `atelier-<job-id>` |
+| agent / gates tree | own process group | Job Object `atelier-<job-id>-child`, killed when the job process exits |
+| graceful stop | SIGTERM (caught with `signal-hook`) | Ctrl-Break (console control handler); `atelier __ctrl-break <pid>` sends it to a detached job |
+| force kill | SIGKILL to the groups | `TerminateJobObject` (exit code 137) |
+| liveness | the `lock` file | the `lock` file |
+
+Timeouts and `cancel` take the same path on every OS: graceful stop, 5 s,
+then force kill. A foreground job on Windows has no console of its own, so
+`cancel` reaches it through the `cancel` file only.
 
 ## In the viewer
 

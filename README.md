@@ -43,12 +43,14 @@ crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
 crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
-templates/              stack profiles, project templates, tested tool versions
+crates/winproc/         Windows process calls (Job Objects, Ctrl-Break); empty elsewhere
+templates/              stack and harness profiles, project templates, tested tool versions
+mise.toml               jj, git-bug and gitleaks versions CI installs
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
 fuzz/                   cargo-fuzz targets (nightly, run on demand)
 deny.toml               cargo-deny policy (advisories, licenses, sources)
-.github/workflows/      CI: runs scripts/check.sh on Linux and Windows
+.github/workflows/      CI: scripts/check.sh on Linux and Windows; macOS non-blocking
 ```
 
 ## Build
@@ -87,7 +89,10 @@ scripts/check.sh          # fmt, clippy, rustdoc, machete, deny, tests
 scripts/check.sh --fast   # same, but unit tests only
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same script on Linux and Windows.
+CI (`.github/workflows/ci.yml`) runs the same script on Linux and Windows,
+and fmt, clippy and the tests on macOS (non-blocking). atelier works the
+same on all three ([ADR 0038](docs/decisions/0038-os-agnostic-core.md));
+`atelier doctor` says what works on this machine.
 The lint policy is in the root `Cargo.toml`, the dependency policy in
 `deny.toml`; the reasons are in
 [ADR 0024](docs/decisions/0024-standard-rust-tooling.md).

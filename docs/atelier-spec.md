@@ -74,10 +74,10 @@ atelier [--format F] status [--repo <dir>]
 | 1    | `doctor` found at least one error                                   |
 | 2    | usage error (clap)                                                  |
 | 3    | `missing-tools`: a required tool is missing or outside its range   |
-| 4    | `not-a-repo`, `environment`, `io`                                   |
+| 3    | also `missing-program`: a program a step or harness profile needs is not on `PATH` |
+| 4    | `not-a-repo`, `environment`, `io`, `unsupported` (not possible on this machine; says why) |
 | 5    | `unknown-stack`, `detect`, `invalid-profile`                        |
 | 6    | `command-failed`, `tool-failed`: a step's command or library call failed |
-| 4    | also `unsupported`: `run --detach` and `cancel` on Windows              |
 | 5    | also `unknown-harness`, `invalid-harness`, `unknown-job`                |
 | 7    | job outcome `gates-failed`: a required gate failed                      |
 | 8    | job outcome `no-change`: the agent changed nothing                      |
@@ -93,8 +93,12 @@ finished.
 
 Every external program is looked up as `ATELIER_<NAME>` (upper case, `-` →
 `_`; e.g. `ATELIER_GIT_BUG`), then, for git-bug only, `ISSUES_GIT_BUG`, then
-`PATH`. Every process atelier starts goes through one module (`exec`), and
-everything `init` runs is written to `.atelier/init.log`.
+`PATH`, resolved with the `which` crate before anything is spawned (so
+`.exe`, `.cmd` and `PATHEXT` work the same as on unix). A program that isn't
+found is `missing-program` (exit 3), naming the program and what needed it
+(`atelier init` with a stack profile, a harness profile) [0038]. Every
+process atelier starts goes through one module (`exec`), and everything
+`init` runs is written to `.atelier/init.log`.
 
 ## 2. Stack profiles
 
@@ -197,10 +201,13 @@ already done, so `init` can always be re-run.
 4. **Stack init**: `mise exec -- <init…> [extra…]`, `new` mode only.
 5. **Version control**: `jj git init --colocate` without `.jj`;
    `jj git colocation enable` when `.jj` exists without git; nothing when
-   both exist.
+   both exist. On Windows only, then `git config core.longpaths true` unless
+   it is already true.
 6. **`.gitignore`**: append missing lines under `# added by atelier`; never
    remove or reorder. atelier adds `mise.local.toml` and `.mise.local.toml`,
-   then the profile's lines.
+   then the profile's lines. **`.gitattributes`** likewise gets
+   `* text=auto eol=lf`, so every checkout has LF line endings. Every file
+   atelier writes has LF endings, on every OS [0038].
 7. **Ledger**: `ledger init --machine <id>` (through the library) when the
    ledger isn't set up. Without a machine id the step is a warning that
    gives the exact command; atelier never picks an id.
@@ -236,7 +243,7 @@ hash = "sha256:…"
 
 ## 5. `doctor`
 
-Read-only. Three groups of checks, each `ok`, `warn` or `error`, with a fix
+Read-only. Four groups of checks, each `ok`, `warn` or `error`, with a fix
 for anything not ok. Exit 1 if any check is an error.
 
 - **machine**: each tool in `templates/tools.toml` is found and its version
@@ -250,6 +257,15 @@ for anything not ok. Exit 1 if any check is an error.
 - **profile**: each init flag of the stack in use still appears in
   `mise exec -- <tool> <subcommand> --help` (`--profiles`: every profile).
   Tools are not auto-installed for this check.
+- **system** ("This machine") [0038]: the OS and architecture; whether
+  `run --detach`, `cancel` and process trees work here and how (process
+  groups and signals, or Job Objects), or why not; per harness profile,
+  whether its sandbox is usable (`sandbox <name>`: an empty `wrap`, a
+  missing wrapper program or an unreachable `sandbox.host_root` is a
+  warning with the reason); long paths (on Windows, git's `core.longpaths`
+  and the OS's `LongPathsEnabled`); and where `which` resolves every tool
+  (`which <tool>`: an error for a required tool). Capabilities that are
+  unavailable are warnings, never silently skipped.
 
 ## 6. `sync`
 
@@ -293,9 +309,10 @@ agent only edits files in its workspace [0036]. Runtime files:
    `templates/prompts/issue.md` (minijinja; the issue, its comments and
    relations, the job, the base), append `--prompt-file`, write `prompt.md`.
 3. **agent**: run the harness invocation in the workspace, output appended to
-   `out.log`, killed after the harness's `timeout_s` (whole process group on
-   unix, `taskkill /T /F` on Windows). After a normal exit, leftover processes
-   in its group are killed too. Exit ≠ 0 or timeout: `failed`. Usage is parsed
+   `out.log`, killed after the harness's `timeout_s` with its whole process
+   tree (a process group on unix, a Job Object on Windows; `proc` module,
+   ADR 0038), after a 5 s graceful stop (SIGTERM, Ctrl-Break). After a
+   normal exit, leftover processes in its tree are killed too. Exit ≠ 0 or timeout: `failed`. Usage is parsed
    from the output by the harness's parser.
 4. **snapshot**: `jj util snapshot` in the workspace, re-describe the change if
    the agent changed its description. A tree equal to the base's: `no-change`.
@@ -317,9 +334,11 @@ job still runs `finish`.
 ### Commands
 
 - `run` blocks and prints the result; progress lines (`prepare…`) go to stderr
-  in human and compact output. `--detach` (unix) prints only the job id and
-  leaves a background process (`atelier __job-exec <id>`, in its own process
-  group, internal) to run the stages.
+  in human and compact output. `--detach` prints only the job id and
+  leaves a background process (`atelier __job-exec <id>`, internal) to run
+  the stages, detached from the terminal: its own session on unix; on
+  Windows no console window, its own process group, and the named Job
+  Object `atelier-<job-id>`.
 - `jobs` lists running and lost jobs (`--all`: finished too).
   `jobs clean` deletes finished job directories older than `--older-than`
   (`30m`, `12h`, `7d`; default 0: all) with their kept workspaces, finishes
@@ -328,10 +347,14 @@ job still runs `finish`.
 - `wait` with no ids waits for every running job. `--any` returns when one
   is done. A lost job counts as done.
 - `logs` prints `out.log`; `-f` follows it until the job is done.
-- `cancel` (unix) sends SIGTERM to the job process, which stops the agent's
-  group and finishes as `cancelled`. If the job doesn't finish within the
-  grace period, the agent's group and the job are killed and `cancel`
-  finishes it itself.
+- `cancel` writes the job's `cancel` file, which the job checks between
+  stages and while the agent or gates run, then asks the job process to
+  stop (SIGTERM on unix; Ctrl-Break on Windows, sent by the internal
+  `atelier __ctrl-break <pid>` helper, for detached jobs). The job stops the
+  agent's tree and finishes as `cancelled`. If it hasn't finished within
+  the grace period, `cancel` kills the job's trees (SIGKILL to the groups;
+  `TerminateJobObject` on Windows, whether or not the Ctrl-Break arrived)
+  and finishes it itself.
 - `status` is the "what now" view, under ~15 compact lines: ready issues,
   running jobs, recent results, warnings (unsandboxed harness, lost jobs).
 
@@ -344,16 +367,19 @@ loudly: on stderr at `run`, in `events.jsonl`, in `status`.
 [jobs]
 harness = "claude-code-default"           # default --harness; no built-in default
 base = "main"                             # default --base
-workspaces = "../{repo}-ws/{job_id}"      # workspace path, relative to the repo root
+workspaces = "../{repo}-ws/{job_id}"      # workspace path, relative to the repo root;
+                                          # a profile's sandbox.workspace_root wins
 ```
 
 All optional. `atelier init` never writes this table.
 
 ### Platforms
 
-Foreground `run`, `jobs`, `wait`, `logs`, `status` and `jobs clean` work on
-Linux, macOS and Windows. `--detach` and `cancel` are unix-only (exit 4,
-`unsupported`). A Windows Job Object would make them possible there later.
+Every command works on Linux, macOS and Windows [0038]. The differences are
+in the `proc` module and `crates/winproc` (runtime-spec.md, "Platforms").
+If something can't work on a machine (no Job Objects, say), the command
+fails with `unsupported` (exit 4) saying why; `atelier doctor` reports it
+under "This machine".
 
 ## 9. Out of scope, planned
 

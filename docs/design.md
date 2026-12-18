@@ -69,6 +69,8 @@ builds on. Details: `architecture.md`, the specs, and `decisions/` (ADRs).
 | `axum`, `tokio`, `maud`, `notify` + vendored htmx | the viewer [0026] |
 | `toml_edit`, `minijinja`, `include_dir` | atelier profiles, templates, comment-preserving merges [0030] |
 | `rustix`, `signal-hook` (unix only) | job process groups, signals, catching SIGTERM in detached jobs [0036] |
+| `windows-sys` (Windows only, in `crates/winproc`) | Job Objects, Ctrl-Break, process liveness; the workspace's only `unsafe` [0038] |
+| `which` | find programs on `PATH` (with `PATHEXT` on Windows) before spawning [0038] |
 | `proptest`, cargo-fuzz | property tests and fuzzing [0028] |
 | `insta` | snapshot tests of each CLI's compact output [0035] |
 

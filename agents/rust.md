@@ -5,7 +5,12 @@
 - Toolchain pinned in `rust-toolchain.toml` (1.100.1), edition 2024, resolver 3.
 - Crates live in `crates/<name>/`. Workspace lints come from `Cargo.toml`;
   every crate has `[lints] workspace = true`.
-- `unsafe` is forbidden workspace-wide. Don't relax it.
+- `unsafe` is forbidden workspace-wide except in `crates/winproc`, which
+  holds only the Windows calls themselves behind a safe interface; every
+  unsafe block there has a `SAFETY:` comment (enforced by
+  `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`). Don't
+  relax it anywhere else, and keep decisions (timeouts, statuses) out of
+  `winproc`.
 
 ## Style
 
@@ -20,9 +25,40 @@
 - Prefer small, named types (`Oid`, `MachineId`) to bare `String`s at module
   boundaries. Validate in `TryFrom`/`FromStr`.
 - Keep pure modules pure: `event` does no I/O.
-- Paths: use `Path`/`PathBuf` and `join`, never string concatenation (this
-  runs on Windows too).
 - Text written by the ledger uses `\n` line endings, never `\r\n`.
+
+## Every OS (ADR 0038)
+
+Windows, Linux and macOS are all first-class. A feature works on all three
+or fails with a clear message saying why and what would make it work; it
+never silently degrades.
+
+- **OS differences live in adapters**: processes in
+  `crates/atelier/src/proc/` (`unix.rs`, `windows.rs`, one interface),
+  Windows calls in `crates/winproc`. Elsewhere, `cfg(windows)` is for facts
+  about the OS itself (path syntax, a git setting, a doctor check, a retry
+  on a Windows error code), never to switch a feature off.
+- **Processes**: spawn through `exec` (`Runner`, `spawn_supervised`); kill
+  trees through `proc`, never `kill`/`taskkill` commands. Resolve programs
+  with `which` first (`exec::resolve`); a missing program is a typed error
+  naming it and what needed it.
+- **Shared files**: appends under a lock (`std::fs::File::lock`), never
+  relying on `O_APPEND`; rewrites through `ledger::files::write_atomic`
+  (temp file, rename, retried on Windows); reads through
+  `ledger::files::read` (retries once); readers skip a final line without
+  `\n` (`complete_lines`). A child process must never inherit a lock's
+  handle. New shared files get a concurrent reader/writer test that passes
+  on Windows.
+- **Paths**: `Path`/`PathBuf` and `join`, never string concatenation. Paths
+  stored in JSON or TOML use `/` and are repo-relative where possible
+  (`jobs::store::portable`/`native`). Keep generated names short (Windows
+  `MAX_PATH`).
+- **Line endings**: files we write are LF; templates are LF (a test checks).
+- **Tests**: run the same on every OS. Helpers (fake agents, fake gates) are
+  Rust examples, not shell scripts. Gate a test by OS only when the feature
+  itself is OS-specific, and say so in a comment.
+- **Before saying done** on code that touches processes, files or paths:
+  run the tests on Windows and on Linux (WSL is fine); CI runs both.
 
 ## Errors
 
@@ -44,8 +80,8 @@
 
 ## Dependencies
 
-Current workspace deps: `anyhow clap serde serde_json thiserror gix rusqlite
-time ulid`. Before adding one:
+Current workspace deps: see `[workspace.dependencies]` in the root
+`Cargo.toml` (each has a comment saying why). Before adding one:
 
 1. Check whether an existing dep or std already covers it.
 2. Add it to `[workspace.dependencies]` in the root `Cargo.toml` with the

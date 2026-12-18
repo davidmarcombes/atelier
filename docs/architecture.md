@@ -77,7 +77,8 @@ events (with group and meta), the attestations, and who promoted it.
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
 | `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
 | `crates/cliout` | implemented: output formats shared by the three CLIs (`--format human\|json\|compact`); `cli-conventions.md`, ADR 0035 |
-| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036 |
+| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036. Works the same on Windows, Linux and macOS: OS differences in its `proc` module and `crates/winproc`, ADR 0038 |
+| `crates/winproc` | implemented: the Windows process calls (Job Objects, Ctrl-Break, liveness) behind a small safe interface; empty on other targets; ADR 0038 |
 | `gates` | **planned**: runs `gates.toml` on a candidate and attests the results; `atelier run` already calls it (`gates-spec.md`, ADR 0037) |
 | orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync |
 

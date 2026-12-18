@@ -1,6 +1,6 @@
 # 0036. Jobs are run by deterministic code, not by agents
 
-- Status: Accepted
+- Status: Accepted; amended by 0038 (`--detach` and `cancel` work on every OS)
 - Date: 2026-12-18
 
 ## Context
@@ -31,7 +31,8 @@ prompt tells it not to commit, describe, run `ledger` or `issues`.
 - **Unix first for background jobs**: `--detach` and `cancel` use process
   groups and signals, so they are unix-only in v1; everything else, including
   the timeout kill (`taskkill /T /F`), works on Windows. A Windows Job Object
-  is the planned way to lift this.
+  is the planned way to lift this. *Superseded by ADR 0038: Job Objects on
+  Windows, `--detach` and `cancel` everywhere, no `taskkill`.*
 - Two dependencies, unix-only: `rustix` (`process`: signals to a pid or a
   process group, no `unsafe` in our code) and `signal-hook` (the detached
   job process catches SIGTERM and writes `cancelled` before exiting).

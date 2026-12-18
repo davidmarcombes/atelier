@@ -1,0 +1,36 @@
+[package]
+name = "winproc"
+description = "The Windows process calls atelier needs (Job Objects, Ctrl-Break, liveness), behind a safe interface. Empty on other OSes (ADR 0038)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The only crate allowed `unsafe` (ADR 0038): Win32 FFI. Every unsafe block
+# needs a `SAFETY:` comment, enforced below.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+# The workspace lints, except `unsafe_code = "forbid"`, plus the two lints
+# that make undocumented unsafe fail the build. Keep in sync with
+# [workspace.lints] in the root Cargo.toml.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+unit_bindings = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+module_name_repetitions = "allow"
+assert_is_empty = "allow"
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+str_to_string = "warn"
+semicolon_if_nothing_returned = "warn"

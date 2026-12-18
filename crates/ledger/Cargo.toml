@@ -21,6 +21,8 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Resolve git/git-bug before spawning, honouring PATHEXT (ADR 0038).
+which = { workspace = true }
 time = { workspace = true }
 ulid = { workspace = true }
 

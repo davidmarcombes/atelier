@@ -331,8 +331,13 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     );
     let id = r["job"].as_str().unwrap();
     let tree = r["candidate"]["tree"].as_str().unwrap();
-    let ws = r["workspace"]["path"].as_str().unwrap();
-    assert!(!Path::new(ws).exists(), "workspace removed");
+    let ws_stored = r["workspace"]["path"].as_str().unwrap();
+    assert!(
+        ws_stored.starts_with("../") && !ws_stored.contains('\\'),
+        "stored relative to the repo, with /: {ws_stored}"
+    );
+    let ws = env.repo.join(ws_stored);
+    assert!(!ws.exists(), "workspace removed");
     assert!(!env.doing(), "issues stop ran");
 
     // The prompt went to the agent on stdin; the ledger has everything.
@@ -463,7 +468,7 @@ fn gate_failures_no_change_and_agent_failures() {
         r["workspace"]["kept"], true,
         "failed jobs keep their workspace"
     );
-    let kept = PathBuf::from(r["workspace"]["path"].as_str().unwrap());
+    let kept = env.repo.join(r["workspace"]["path"].as_str().unwrap());
     assert!(kept.is_dir());
     assert!(!env.doing());
     // A kept workspace stays as long as its job does.
@@ -552,7 +557,9 @@ fn lost_jobs_are_reported_and_cleaned() {
     // A finished job, turned back into "running" with no process behind it.
     let (_, doc) = env.run(&["--keep-workspace"], &[("FAKE_AGENT_MODE", "fail")]);
     let id = doc["result"]["job"].as_str().unwrap().to_owned();
-    let ws = PathBuf::from(doc["result"]["workspace"]["path"].as_str().unwrap());
+    let ws = env
+        .repo
+        .join(doc["result"]["workspace"]["path"].as_str().unwrap());
     let path = env.job_file(&id, "job.json");
     let mut job: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     job["status"] = "running".into();
@@ -589,21 +596,6 @@ fn lost_jobs_are_reported_and_cleaned() {
     assert_eq!(r.stdout, "");
 }
 
-#[cfg(windows)]
-#[test]
-fn detach_and_cancel_refuse_on_windows() {
-    let Some(env) = setup("windows", 60) else {
-        return;
-    };
-    let r = env.atelier(&["run", &env.issue, "--harness", "fake", "--detach"], &[]);
-    assert_eq!(r.code, 4);
-    assert!(r.stderr.starts_with("error\tunsupported\t"), "{}", r.stderr);
-    let r = env.atelier(&["cancel", "x"], &[]);
-    assert_eq!(r.code, 4);
-    assert!(r.stderr.contains("Job Object"), "{}", r.stderr);
-}
-
-#[cfg(unix)]
 fn detach(env: &Env, vars: &[(&str, &str)]) -> String {
     let r = env.atelier(&["run", &env.issue, "--harness", "fake", "--detach"], vars);
     assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
@@ -617,12 +609,10 @@ fn detach(env: &Env, vars: &[(&str, &str)]) -> String {
     id
 }
 
-#[cfg(unix)]
 fn job_json(env: &Env, id: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(env.job_file(id, "job.json")).unwrap()).unwrap()
 }
 
-#[cfg(unix)]
 #[test]
 fn detach_then_wait() {
     let Some(env) = setup("detach", 60) else {
@@ -657,7 +647,6 @@ fn detach_then_wait() {
     assert!(r.stdout.contains("== atelier: gates:"), "{}", r.stdout);
 }
 
-#[cfg(unix)]
 #[test]
 fn cancel_stops_the_agent_and_finishes_the_job() {
     let Some(env) = setup("cancel", 600) else {
@@ -689,7 +678,6 @@ fn cancel_stops_the_agent_and_finishes_the_job() {
     assert_eq!(r.code, 10);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_killed_job_process_is_lost() {
     let Some(env) = setup("killed", 600) else {
@@ -706,13 +694,9 @@ fn a_killed_job_process_is_lost() {
     );
     wait_until("the agent to start", 30, || pids.exists());
     let pid = job_json(&env, &id)["pid"].as_u64().unwrap();
-    assert!(
-        Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .unwrap()
-            .success()
-    );
+    // Only the job's own process, not its tree: whatever it started must
+    // not keep its lock (and so the job) alive.
+    assert!(kill_one(pid), "killing the job process {pid}");
     wait_until("the job to be lost", 10, || {
         env.atelier(&["jobs"], &[]).stdout.contains("\tlost")
     });
@@ -725,6 +709,110 @@ fn a_killed_job_process_is_lost() {
         r.stdout
     );
     for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
-        let _ = Command::new("kill").args(["-9", pid]).status();
+        kill_one(pid.parse().unwrap());
+    }
+}
+
+/// Kill one process (not its children).
+fn kill_one(pid: u64) -> bool {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("taskkill");
+        c.args(["/F", "/PID", &pid.to_string()]);
+        c
+    } else {
+        let mut c = Command::new("kill");
+        c.args(["-9", &pid.to_string()]);
+        c
+    };
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// `cancel` reaches a job running in the foreground too (through its cancel
+/// file on Windows, SIGTERM on unix).
+#[test]
+fn cancel_reaches_a_foreground_job() {
+    let Some(env) = setup("cancel-fg", 600) else {
+        return;
+    };
+    let pids = env.root.join("pids");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_atelier"));
+    env.env(&mut cmd);
+    cmd.args(["--json", "run", &env.issue, "--harness", "fake"])
+        .current_dir(&env.repo)
+        .envs([
+            ("FAKE_AGENT_MODE", "sleep"),
+            ("FAKE_AGENT_SLEEP", "300"),
+            ("FAKE_AGENT_PIDS", pids.to_str().unwrap()),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let run = cmd.spawn().unwrap();
+    wait_until("the agent to start", 30, || pids.exists());
+    let id = env
+        .atelier(&["jobs"], &[])
+        .stdout
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_owned();
+    let r = env.atelier(&["--json", "cancel", &id], &[]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(r.json()["result"]["outcome"], "cancelled");
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(10),
+        "the foreground run reports cancelled"
+    );
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let pid: u64 = pid.parse().unwrap();
+        wait_until("the agent's processes to die", 10, || !alive(pid));
+    }
+    assert!(!env.doing(), "issues stop ran");
+}
+
+/// The OS stop request alone, without the cancel file, makes a detached job
+/// finish as cancelled: SIGTERM on unix, `atelier __ctrl-break` (joining
+/// the job's hidden console) on Windows.
+#[test]
+fn a_stop_request_alone_cancels_a_detached_job() {
+    let Some(env) = setup("stop-request", 600) else {
+        return;
+    };
+    let pids = env.root.join("pids");
+    let id = detach(
+        &env,
+        &[
+            ("FAKE_AGENT_MODE", "sleep"),
+            ("FAKE_AGENT_SLEEP", "300"),
+            ("FAKE_AGENT_PIDS", pids.to_str().unwrap()),
+        ],
+    );
+    wait_until("the agent to start", 30, || pids.exists());
+    let pid = job_json(&env, &id)["pid"].as_u64().unwrap().to_string();
+    let sent = if cfg!(windows) {
+        let r = env.atelier(&["__ctrl-break", &pid], &[]);
+        (r.code == 0, r.stderr)
+    } else {
+        let ok = Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .is_ok_and(|s| s.success());
+        (ok, String::new())
+    };
+    assert!(sent.0, "stop request: {}", sent.1);
+    assert!(!env.job_file(&id, "cancel").exists());
+    let r = env.atelier(&["--json", "wait", "--timeout", "30", &id], &[]);
+    assert_eq!(r.code, 10, "{}", r.stdout);
+    let result: Value =
+        serde_json::from_str(&std::fs::read_to_string(env.job_file(&id, "result.json")).unwrap())
+            .unwrap();
+    assert_eq!(result["reason"], "cancelled", "the job finished by itself");
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let pid: u64 = pid.parse().unwrap();
+        wait_until("the agent's processes to die", 10, || !alive(pid));
     }
 }

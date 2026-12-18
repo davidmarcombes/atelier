@@ -79,7 +79,7 @@ pub enum Command {
   atelier logs k3f9 --tail 40
   atelier logs k3f9 -f")]
     Logs(LogsArgs),
-    /// Cancel a running job (Linux and macOS).
+    /// Cancel a running job.
     #[command(after_help = "Examples:
   atelier cancel k3f9")]
     Cancel(CancelArgs),
@@ -91,6 +91,9 @@ pub enum Command {
     /// Run a job created by `run --detach` (internal).
     #[command(name = "__job-exec", hide = true)]
     JobExec(JobExecArgs),
+    /// Send Ctrl-Break to a detached job's console (internal, Windows).
+    #[command(name = "__ctrl-break", hide = true)]
+    CtrlBreak(CtrlBreakArgs),
 }
 
 #[derive(Debug, Args)]
@@ -112,7 +115,7 @@ pub struct RunArgs {
     /// Gate policy, passed to `gates run --policy`.
     #[arg(long)]
     pub policy: Option<String>,
-    /// Print the job id and run in the background (Linux and macOS).
+    /// Print the job id and run in the background.
     #[arg(long)]
     pub detach: bool,
     /// Keep the workspace after the job (failed jobs always keep it).
@@ -196,6 +199,11 @@ pub struct CancelArgs {
 pub struct StatusArgs {
     #[arg(long)]
     pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CtrlBreakArgs {
+    pub pid: u32,
 }
 
 #[derive(Debug, Args)]
@@ -396,6 +404,19 @@ impl Cli {
             Command::Logs(a) => wrap(logs(a, self.format.resolve())),
             Command::Cancel(a) => wrap(cancel(a)),
             Command::Status(a) => wrap(status(a)),
+            Command::CtrlBreak(a) => match crate::proc::ctrl_break(a.pid) {
+                Ok(()) => Outcome::ok(Output {
+                    json: serde_json::json!({ "sent": a.pid }),
+                    human: String::new(),
+                    compact: String::new(),
+                    warnings: Vec::new(),
+                    code: 0,
+                }),
+                Err(e) => Outcome::err(Error::Environment(format!(
+                    "Ctrl-Break to process {}: {e}",
+                    a.pid
+                ))),
+            },
             Command::JobExec(a) => match crate::jobs::exec_detached(&a.repo, &a.id) {
                 Ok(r) => Outcome::ok(result_output(&r)),
                 Err(e) => Outcome::err(e),
@@ -406,10 +427,10 @@ impl Cli {
     fn run_job(&self, a: &RunArgs) -> Outcome {
         let format = self.format.resolve();
         let prepared = (|| {
-            if a.detach && !cfg!(unix) {
-                return Err(Error::Unsupported(crate::jobs::detach::UNSUPPORTED.into()));
-            }
             let root = repo_root(a.repo.as_deref())?;
+            if a.detach {
+                crate::proc::require("detach", "atelier run --detach")?;
+            }
             let req = crate::jobs::Request {
                 issue: a.issue.clone(),
                 harness: a.harness.clone(),
@@ -951,12 +972,10 @@ fn logs(a: &LogsArgs, format: Format) -> Result<Output> {
 }
 
 fn cancel(a: &CancelArgs) -> Result<Output> {
-    if !cfg!(unix) {
-        return Err(Error::Unsupported(crate::jobs::detach::UNSUPPORTED.into()));
-    }
     let root = repo_root(a.repo.as_deref())?;
     let rt = crate::jobs::store::Runtime::open(&root)?;
     let id = rt.resolve(&a.job)?;
+    crate::proc::require("cancel", "atelier cancel")?;
     let r = crate::jobs::detach::cancel(&rt, &id)?;
     let mut out = result_output(&r);
     // Cancelling worked even if the job had finished another way.

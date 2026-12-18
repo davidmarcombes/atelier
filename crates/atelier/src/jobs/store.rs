@@ -5,8 +5,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,55 +32,74 @@ pub struct Runtime {
     pub dir: PathBuf,
 }
 
-/// Write `bytes` to `path` atomically: a temporary file in the same
-/// directory, fsynced, then renamed over `path`.
+/// Write `bytes` to `path` atomically, retrying the rename briefly while
+/// another process has the file open on Windows (`ledger::files`, ADR 0038).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let nanos = OffsetDateTime::now_utc().nanosecond();
-    let tmp = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-    {
-        let mut f = File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+    ledger::files::write_atomic(path, bytes)
+}
+
+/// Read and parse a JSON file; `Ok(None)` if it doesn't exist. A briefly
+/// unreadable file (a writer replacing it) is retried once.
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let Some(bytes) = ledger::files::read(path).ctx(|| format!("reading {}", path.display()))?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| Error::Environment(format!("{}: {e}", path.display())))
+}
+
+/// `path` as stored in the runtime files (ADR 0038): relative to the
+/// repository root `root` with `/` separators (`../shop-ws/<id>`), or
+/// absolute with `/` separators when it is on another drive.
+pub fn portable(root: &Path, path: &Path) -> String {
+    let (root, path) = (normalize(root), normalize(path));
+    let (rc, pc): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
+    let common = rc.iter().zip(&pc).take_while(|(a, b)| a == b).count();
+    let joined = |parts: Vec<String>| parts.join("/");
+    let name = |c: &Component<'_>| c.as_os_str().to_string_lossy().into_owned();
+    // Same drive (Windows) or both absolute (unix): a relative path works.
+    if common == 0 {
+        return path.display().to_string().replace('\\', "/");
     }
-    // Windows refuses to replace a file another process is reading; retry.
-    let mut tries = 0;
-    loop {
-        match fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
-            }
-        }
+    let mut parts: Vec<String> = rc[common..].iter().map(|_| "..".to_owned()).collect();
+    parts.extend(pc[common..].iter().map(name));
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        joined(parts)
     }
 }
 
-/// Read and parse a JSON file; `Ok(None)` if it doesn't exist.
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    let mut tries = 0;
-    let text = loop {
-        match fs::read_to_string(path) {
-            Ok(t) => break t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            // A writer renaming over it on Windows.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => return Err(e).ctx(|| format!("reading {}", path.display())),
-        }
+/// A stored path (see [`portable`]) as a native path.
+pub fn native(root: &Path, stored: &str) -> PathBuf {
+    let p = Path::new(stored);
+    let joined = if p.is_absolute() || p.has_root() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
     };
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|e| Error::Environment(format!("{}: {e}", path.display())))
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        out.push(c);
+    }
+    normalize(&out)
+}
+
+/// Remove `.` and resolve `..` lexically.
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn to_json<T: Serialize>(v: &T) -> Vec<u8> {
@@ -128,6 +146,12 @@ pub struct Summary {
 }
 
 impl Runtime {
+    /// A stored path (relative to the repository, `/`-separated) as a
+    /// native path.
+    pub fn native(&self, stored: &str) -> PathBuf {
+        native(&self.root, stored)
+    }
+
     /// The runtime directory of the repository at `root` (not created).
     pub fn open(root: &Path) -> Result<Runtime> {
         let argv = crate::exec::argv(&["git", "rev-parse", "--git-common-dir"]);
@@ -408,6 +432,71 @@ mod tests {
             root: dir.clone(),
             dir,
         }
+    }
+
+    #[test]
+    fn stored_paths_are_relative_with_forward_slashes() {
+        let root = std::env::temp_dir().join("shop");
+        let ws = root.join("..").join("shop-ws").join("20261218-154123-3b24");
+        let stored = portable(&root, &ws);
+        assert_eq!(stored, "../shop-ws/20261218-154123-3b24");
+        assert_eq!(native(&root, &stored), normalize(&ws));
+        assert_eq!(portable(&root, &root.join("a").join("b")), "a/b");
+        assert_eq!(portable(&root, &root), ".");
+        #[cfg(windows)]
+        {
+            let other = Path::new(r"Z:\elsewhere\ws");
+            let stored = portable(Path::new(r"C:\src\shop"), other);
+            assert_eq!(stored, "Z:/elsewhere/ws");
+            assert_eq!(native(Path::new(r"C:\src\shop"), &stored), other);
+        }
+    }
+
+    /// The helper process for the test below: just waits.
+    #[test]
+    #[ignore = "run by the_job_lock_is_never_inherited_by_children"]
+    fn lock_inheritance_child() {
+        if std::env::var_os("ATELIER_TEST_CHILD").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
+    }
+
+    /// A child (the agent, a grandchild it leaves behind) must not keep the
+    /// job's lock alive after the job's process is gone: the lock is what
+    /// says "lost" (ADR 0038). Rust opens files non-inheritable; this keeps
+    /// it that way, through the same spawn path as the agent.
+    #[test]
+    fn the_job_lock_is_never_inherited_by_children() {
+        let rt = runtime("inherit");
+        let made = rt.create(|id| job(id, "abc")).unwrap();
+        let lock = rt.lock(&made.id).unwrap().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let log = rt.dir.join("child.log");
+        let argv = vec![
+            exe.display().to_string(),
+            "--ignored".to_owned(),
+            "--exact".to_owned(),
+            "jobs::store::tests::lock_inheritance_child".to_owned(),
+        ];
+        let mut child = crate::exec::spawn_supervised(&crate::exec::Spawn {
+            dir: &rt.dir,
+            argv: &argv,
+            env: &[("ATELIER_TEST_CHILD".to_owned(), "1".to_owned())],
+            env_remove: &[],
+            stdin: None,
+            stdout: &log,
+            stderr: &log,
+            tree: None,
+        })
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "the child is running");
+        drop(lock);
+        assert!(
+            !rt.held(&made.id),
+            "the running child holds the job's lock: it inherited the handle"
+        );
+        child.kill();
     }
 
     pub(crate) fn job(id: &str, issue: &str) -> Job {

@@ -5,19 +5,20 @@
 //! [`Runner::record_library`] as the CLI command they stand for.
 //!
 //! Commands are argv vectors, never shell strings. `argv[0]` is the tool's
-//! logical name (`jj`, `mise`, `git-bug`); [`program`] maps it to what is
-//! actually run.
+//! logical name (`jj`, `mise`, `git-bug`); [`resolve`] maps it to the file
+//! that is actually run, before spawning (ADR 0038). OS-specific process
+//! handling (trees, stopping, detaching) is in [`crate::proc`].
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::proc::Tree;
 use crate::{Error, Result};
 
 /// One recorded command.
@@ -51,10 +52,9 @@ impl Outcome {
     }
 }
 
-/// The program to run for a logical tool name: `$ATELIER_<NAME>` (upper
+/// The program to look up for a logical tool name: `$ATELIER_<NAME>` (upper
 /// case, `-` → `_`) if set, then for git-bug `$ISSUES_GIT_BUG` (the
-/// variable the issues library reads), else the name itself, looked up on
-/// `PATH`.
+/// variable the issues library reads), else the name itself.
 pub fn program(name: &str) -> OsString {
     let var = format!("ATELIER_{}", name.to_ascii_uppercase().replace('-', "_"));
     let from = |v: &str| std::env::var_os(v).filter(|p| !p.is_empty());
@@ -65,6 +65,40 @@ pub fn program(name: &str) -> OsString {
                 .flatten()
         })
         .unwrap_or_else(|| name.into())
+}
+
+/// The file to run for a logical tool name: [`program`], then looked up
+/// with `which` (on `PATH` for a bare name, honouring `PATHEXT` on Windows,
+/// so `npm` finds `npm.cmd`). Never a bare name passed to the OS.
+///
+/// # Errors
+/// `NotFound`, naming the program and where it was looked for.
+pub fn resolve(name: &str) -> io::Result<PathBuf> {
+    let wanted = program(name);
+    which::which(&wanted).map_err(|e| {
+        let var = format!("ATELIER_{}", name.to_ascii_uppercase().replace('-', "_"));
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            if wanted == name {
+                format!("`{name}` not found on PATH ({e}); install it or set {var}")
+            } else {
+                format!(
+                    "`{name}` not found at {} ({e})",
+                    Path::new(&wanted).display()
+                )
+            },
+        )
+    })
+}
+
+/// A `Command` for `argv`, its program resolved by [`resolve`].
+pub fn command(argv: &[String]) -> io::Result<Command> {
+    let Some((name, rest)) = argv.split_first() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
+    };
+    let mut cmd = Command::new(resolve(name)?);
+    cmd.args(rest);
+    Ok(cmd)
 }
 
 /// `argv` as one line, quoting arguments that need it.
@@ -92,11 +126,20 @@ pub fn argv(parts: &[&str]) -> Vec<String> {
 #[derive(Debug, Default)]
 pub struct Runner {
     records: Vec<Record>,
+    /// Who needs the programs run (for example the rust stack profile),
+    /// for the error when one is missing.
+    needed_by: Option<String>,
 }
 
 impl Runner {
     pub fn new() -> Runner {
         Runner::default()
+    }
+
+    /// Name what the following commands are run for, so a missing program
+    /// is reported as needed by it.
+    pub fn needed_by(&mut self, who: impl Into<String>) {
+        self.needed_by = Some(who.into());
     }
 
     /// Everything run so far, in order.
@@ -153,6 +196,13 @@ impl Runner {
                     exit: None,
                     via: "process",
                 });
+                if e.kind() == io::ErrorKind::NotFound {
+                    return Err(Error::MissingProgram {
+                        program: argv[0].clone(),
+                        needed_by: self.needed_by.clone().unwrap_or_else(|| "atelier".into()),
+                        detail: e.to_string(),
+                    });
+                }
                 Err(Error::CommandFailed {
                     command,
                     status: "an error".to_owned(),
@@ -174,11 +224,7 @@ impl Runner {
 }
 
 fn spawn(dir: &Path, argv: &[String], env: &[(&str, &str)]) -> io::Result<Outcome> {
-    let Some((program_name, rest)) = argv.split_first() else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
-    };
-    let out = Command::new(program(program_name))
-        .args(rest)
+    let out = command(argv)?
         .current_dir(dir)
         .envs(env.iter().copied())
         .stdin(Stdio::null())
@@ -193,20 +239,22 @@ fn spawn(dir: &Path, argv: &[String], env: &[(&str, &str)]) -> io::Result<Outcom
 // ------------------------------------------------------------ supervised runs
 
 /// A long-running child whose output goes to files: an agent, the gates.
-/// On unix it gets its own process group, so the whole tree can be killed.
+/// It runs as a process tree ([`Tree`]) that can be stopped as a whole.
 #[derive(Debug, Clone, Copy)]
 pub struct Spawn<'a> {
     pub dir: &'a Path,
-    /// `argv[0]` is mapped through [`program`].
+    /// `argv[0]` is resolved by [`resolve`].
     pub argv: &'a [String],
     pub env: &'a [(String, String)],
     /// Variables to remove: `NAME`, or `PREFIX*` for every name with that prefix.
     pub env_remove: &'a [String],
-    /// File fed to stdin; `None` is `/dev/null`.
+    /// File fed to stdin; `None` is the null device.
     pub stdin: Option<&'a Path>,
     /// Appended to. `stdout` and `stderr` may be the same file.
     pub stdout: &'a Path,
     pub stderr: &'a Path,
+    /// Name of the tree's Job Object on Windows, so `cancel` can find it.
+    pub tree: Option<&'a str>,
 }
 
 fn append(path: &Path) -> io::Result<File> {
@@ -214,10 +262,7 @@ fn append(path: &Path) -> io::Result<File> {
 }
 
 /// Start `s` without waiting. See [`supervise`].
-pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Child> {
-    let Some((name, rest)) = s.argv.split_first() else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
-    };
+pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Tree> {
     let out = append(s.stdout)?;
     let err = if s.stderr == s.stdout {
         out.try_clone()?
@@ -228,12 +273,8 @@ pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Child> {
         Some(p) => Stdio::from(File::open(p)?),
         None => Stdio::null(),
     };
-    let mut cmd = Command::new(program(name));
-    cmd.args(rest)
-        .current_dir(s.dir)
-        .stdin(stdin)
-        .stdout(out)
-        .stderr(err);
+    let mut cmd = command(s.argv)?;
+    cmd.current_dir(s.dir).stdin(stdin).stdout(out).stderr(err);
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
         if s.env_remove
@@ -244,12 +285,7 @@ pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Child> {
         }
     }
     cmd.envs(s.env.iter().map(|(k, v)| (k, v)));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    cmd.spawn()
+    Tree::spawn(&mut cmd, s.tree)
 }
 
 /// How a supervised child ended.
@@ -261,23 +297,21 @@ pub enum Ended {
     Cancelled,
 }
 
-/// Wait for `child`, killing its whole tree when `deadline` passes or
-/// `cancel` becomes true: on unix TERM to its process group, then KILL
-/// after `grace`; on Windows `taskkill /T /F`.
+/// Wait for `tree`, stopping it when `deadline` passes or `cancelled()`
+/// says so: graceful stop, then killed after `grace` (same path on every
+/// OS). After a normal exit, leftovers in the tree are killed too.
 pub fn supervise(
-    child: &mut Child,
+    tree: &mut Tree,
     deadline: Option<Instant>,
-    cancel: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
     grace: Duration,
 ) -> io::Result<Ended> {
     loop {
-        if let Some(status) = child.try_wait()? {
-            // Leftovers the agent started in its group go with it.
-            #[cfg(unix)]
-            let _ = signal_group(child.id(), Signal::Kill);
+        if let Some(status) = tree.try_wait()? {
+            tree.kill();
             return Ok(Ended::Exited(status.code()));
         }
-        let ended = if cancel.load(Ordering::SeqCst) {
+        let ended = if cancelled() {
             Some(Ended::Cancelled)
         } else if deadline.is_some_and(|d| Instant::now() >= d) {
             Some(Ended::TimedOut)
@@ -285,136 +319,15 @@ pub fn supervise(
             None
         };
         if let Some(ended) = ended {
-            kill_tree(child, grace);
+            tree.stop_then_kill(grace);
             return Ok(ended);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// Kill `child` and everything it started, then reap it.
-pub fn kill_tree(child: &mut Child, grace: Duration) {
-    #[cfg(unix)]
-    {
-        let _ = signal_group(child.id(), Signal::Term);
-        let until = Instant::now() + grace;
-        while Instant::now() < until {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = signal_group(child.id(), Signal::Kill);
-    }
-    #[cfg(windows)]
-    {
-        let _ = grace;
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Signals atelier sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
-    Term,
-    Kill,
-}
-
-#[cfg(unix)]
-fn rustix_pid(pid: u32) -> io::Result<rustix::process::Pid> {
-    i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("bad pid {pid}")))
-}
-
-#[cfg(unix)]
-fn rustix_signal(sig: Signal) -> rustix::process::Signal {
-    match sig {
-        Signal::Term => rustix::process::Signal::TERM,
-        Signal::Kill => rustix::process::Signal::KILL,
-    }
-}
-
-/// Send `sig` to process `pid`.
-pub fn signal(pid: u32, sig: Signal) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        rustix::process::kill_process(rustix_pid(pid)?, rustix_signal(sig)).map_err(io::Error::from)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (pid, sig);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "signals need unix",
-        ))
-    }
-}
-
-/// Send `sig` to the process group `pgid`.
-pub fn signal_group(pgid: u32, sig: Signal) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        rustix::process::kill_process_group(rustix_pid(pgid)?, rustix_signal(sig))
-            .map_err(io::Error::from)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (pgid, sig);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "signals need unix",
-        ))
-    }
-}
-
-/// Start `argv` (its `argv[0]` used as is, not through [`program`]) in its
-/// own process group, stdin from `/dev/null`, output appended to `log`, and
-/// don't wait for it. Unix only: it survives the terminal closing
-/// (docs/jobs-spike.md §2).
-pub fn spawn_detached(
-    dir: &Path,
-    argv: &[String],
-    env: &[(String, String)],
-    log: &Path,
-) -> io::Result<u32> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let Some((name, rest)) = argv.split_first() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
-        };
-        let out = append(log)?;
-        let child = Command::new(name)
-            .args(rest)
-            .current_dir(dir)
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(out.try_clone()?)
-            .stderr(out)
-            .process_group(0)
-            .spawn()?;
-        Ok(child.id())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (dir, argv, env, log);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "detaching needs unix",
-        ))
-    }
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -437,6 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn missing_programs_are_typed_errors_naming_who_needed_them() {
+        let mut r = Runner::new();
+        r.needed_by("stack profile `rust`");
+        let dir = std::env::temp_dir();
+        let err = r
+            .run(&dir, &argv(&["atelier-no-such-program-xyz"]))
+            .unwrap_err();
+        assert_eq!(err.kind(), "missing-program");
+        let msg = err.to_string();
+        assert!(msg.contains("atelier-no-such-program-xyz"), "{msg}");
+        assert!(msg.contains("stack profile `rust`"), "{msg}");
+        assert_eq!(err.exit_code(), 3);
+        let io = resolve("atelier-no-such-program-xyz").unwrap_err();
+        assert!(
+            io.to_string()
+                .contains("ATELIER_ATELIER_NO_SUCH_PROGRAM_XYZ")
+        );
+    }
+
+    #[test]
+    fn programs_resolve_to_files() {
+        // `cargo` runs this test, so it is on PATH (as cargo.exe on Windows).
+        let p = resolve("cargo").unwrap();
+        assert!(p.is_file(), "{}", p.display());
+    }
+
+    #[test]
     fn failed_commands_are_recorded_then_reported() {
         let mut r = Runner::new();
         let dir = std::env::temp_dir();
@@ -444,7 +384,7 @@ mod tests {
             .run(&dir, &argv(&["atelier-no-such-program-xyz"]))
             .err()
             .map(|e| e.kind());
-        assert_eq!(err, Some("command-failed"));
+        assert_eq!(err, Some("missing-program"));
         assert_eq!(r.records().len(), 1);
         assert_eq!(r.records()[0].exit, None);
         r.record_library(&argv(&["ledger", "init", "--machine", "m"]), true);

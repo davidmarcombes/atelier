@@ -734,6 +734,10 @@ fn early_entry(profile: &Profile, entry: &str) -> bool {
 pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<()> {
     let dir = inputs.dir.clone();
     fs::create_dir_all(&dir).ctx(|| format!("creating {}", dir.display()))?;
+    runner.needed_by(format!(
+        "`atelier init` with the {} stack profile",
+        plan.stack
+    ));
     let mut log: Vec<String> = vec![format!(
         "# {} atelier {VERSION} init (stack {}, mode {})",
         project::now(),

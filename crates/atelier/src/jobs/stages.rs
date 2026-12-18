@@ -36,8 +36,10 @@ pub fn preflight(_spec: &JobSpec) -> crate::Result<()> {
 pub struct Ctx<'a> {
     pub rt: &'a Runtime,
     pub harness: &'a Harness,
-    /// Set by a signal handler (or a test) to cancel the job.
+    /// Set by the stop handler (SIGTERM, Ctrl-Break) to cancel the job.
     pub cancel: Arc<AtomicBool>,
+    /// `jobs/<id>/cancel`, written by `atelier cancel`.
+    pub cancel_file: PathBuf,
     /// Progress for a foreground run: `(class, message)`, class `stage` or
     /// a warning class such as `unsandboxed`.
     pub progress: &'a dyn Fn(&str, &str),
@@ -149,6 +151,13 @@ fn description(job: &Job) -> String {
     format!("atelier job {}: {title}", job.id)
 }
 
+impl Ctx<'_> {
+    /// Whether the job was asked to stop, by signal or by `atelier cancel`.
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst) || self.cancel_file.exists()
+    }
+}
+
 /// Run every stage, then `finish`.
 pub fn execute(ctx: &Ctx<'_>, job: &mut Job) -> JobResult {
     let mut found = Found::default();
@@ -161,7 +170,7 @@ pub fn execute(ctx: &Ctx<'_>, job: &mut Job) -> JobResult {
         Stage::Record,
         Stage::Gating,
     ] {
-        if ctx.cancel.load(Ordering::SeqCst) {
+        if ctx.cancelled() {
             stopped = (stage, Stop::Cancelled);
             break;
         }
@@ -265,7 +274,8 @@ fn prepare(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Sto
     );
 
     // `jj workspace add` doesn't create missing parents (jobs-spike §1).
-    let ws = PathBuf::from(&job.workspace);
+    let ws = ctx.rt.native(&job.workspace);
+    let ws_arg = ws.display().to_string();
     if let Some(parent) = ws.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| fail(format!("creating {}: {e}", parent.display())))?;
@@ -282,7 +292,7 @@ fn prepare(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Sto
             base,
             "-m",
             &description(job),
-            &job.workspace,
+            &ws_arg,
         ],
     )?;
     found.workspace_made = true;
@@ -301,7 +311,7 @@ fn write_prompt(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Optio
     };
     let extra = match &job.spec.prompt_file {
         Some(p) => Some(
-            std::fs::read_to_string(p)
+            std::fs::read_to_string(ctx.rt.native(p))
                 .map_err(|e| fail(format!("reading --prompt-file {p}: {e}")))?,
         ),
         None => None,
@@ -314,7 +324,7 @@ fn write_prompt(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Optio
             detail,
             job_id: &job.id,
             base: job.base.as_deref().unwrap_or_default(),
-            workspace: &job.workspace,
+            workspace: &ctx.rt.native(&job.workspace).display().to_string(),
             extra: extra.as_deref(),
         },
     )
@@ -358,7 +368,7 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
     let prompt_file = ctx.rt.file(&job.id, "prompt.md");
     let vars = Vars {
         prompt_file: prompt_file.display().to_string(),
-        workspace: job.workspace.clone(),
+        workspace: ctx.rt.native(&job.workspace).display().to_string(),
         model: job.model.clone(),
         job_id: job.id.clone(),
     };
@@ -374,14 +384,28 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
         stdin: inv.stdin.as_deref(),
         stdout: &log,
         stderr: &log,
+        tree: Some(&crate::proc::child_name(&job.id)),
     })
-    .map_err(|e| fail(format!("could not start `{}`: {e}", inv.argv[0])))?;
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            fail(
+                crate::Error::MissingProgram {
+                    program: inv.argv[0].clone(),
+                    needed_by: format!("harness profile `{}`", h.name),
+                    detail: e.to_string(),
+                }
+                .to_string(),
+            )
+        } else {
+            fail(format!("could not start `{}`: {e}", inv.argv[0]))
+        }
+    })?;
     job.agent_pid = Some(child.id());
     save(ctx.rt, job, found);
     let ended = exec::supervise(
         &mut child,
         Some(start + Duration::from_secs(h.timeout_s)),
-        &ctx.cancel,
+        &|| ctx.cancelled(),
         GRACE,
     )
     .map_err(|e| fail(format!("waiting for the agent: {e}")))?;
@@ -401,7 +425,7 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
 
 fn snapshot(ctx: &Ctx<'_>, job: &Job, found: &mut Found) -> Result<Option<Stop>, Stop> {
     let root = &ctx.rt.root;
-    let ws = job.workspace.clone();
+    let ws = ctx.rt.native(&job.workspace).display().to_string();
     tool(root, &["jj", "-R", &ws, "util", "snapshot"])?;
     let read = || -> Result<(String, String, String), Stop> {
         let out = tool(
@@ -542,7 +566,7 @@ fn gating(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
         "--cand",
         &c.tree,
         "--workspace",
-        &job.workspace,
+        &ctx.rt.native(&job.workspace).display().to_string(),
     ]);
     if let Some(p) = &job.spec.policy {
         argv.extend(["--policy".to_owned(), p.clone()]);
@@ -557,6 +581,7 @@ fn gating(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
         stdin: None,
         stdout: &report_path,
         stderr: &log,
+        tree: Some(&crate::proc::child_name(&job.id)),
     })
     .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -568,7 +593,7 @@ fn gating(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
             fail(format!("could not start `gates`: {e}"))
         }
     })?;
-    let ended = exec::supervise(&mut child, None, &ctx.cancel, GRACE)
+    let ended = exec::supervise(&mut child, None, &|| ctx.cancelled(), GRACE)
         .map_err(|e| fail(format!("waiting for gates: {e}")))?;
     let code = match ended {
         Ended::Cancelled => return Err(Stop::Cancelled),
@@ -653,7 +678,7 @@ pub fn finish(
                 .push(format!("issues stop {}: {e}", issue.short));
         }
     }
-    let ws = PathBuf::from(&job.workspace);
+    let ws = rt.native(&job.workspace);
     let keep = job.spec.keep_workspace || outcome == Outcome::Failed || !found.workspace_made;
     if !keep {
         if let Err(e) =
@@ -722,7 +747,7 @@ pub fn abandon(rt: &Runtime, job: &mut Job, outcome: Outcome, reason: &str) -> J
     let mut found = Found {
         // `issues start` is the last step of `prepare`; stopping is idempotent.
         issue_started: job.issue.is_some() && job.stage > Stage::Prepare,
-        workspace_made: Path::new(&job.workspace).exists(),
+        workspace_made: rt.native(&job.workspace).exists(),
         ..Found::default()
     };
     let stage = job.stage;

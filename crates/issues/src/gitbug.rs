@@ -8,7 +8,7 @@
 //! - `labels` is `null` when empty; `comments` is a count in the listing and
 //!   an array in `show`.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -215,7 +215,7 @@ impl GitBug {
     }
 
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String> {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = Command::new(resolve(&self.program)?);
         cmd.args(args)
             .current_dir(&self.dir)
             .stdout(Stdio::piped())
@@ -247,7 +247,7 @@ impl GitBug {
     /// Absolute path of the repository's common git directory (where
     /// git-bug keeps `refs/bugs`). Runs `git rev-parse`.
     pub fn git_common_dir(&self) -> Result<PathBuf> {
-        let out = Command::new("git")
+        let out = Command::new(resolve(OsStr::new("git"))?)
             .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .current_dir(&self.dir)
             .stdin(Stdio::null())
@@ -359,6 +359,15 @@ impl GitBug {
         )
         .map(drop)
     }
+}
+
+/// The file to run for `program` (a name on `PATH` or a path), resolved
+/// before spawning so `PATHEXT` is honoured on Windows (ADR 0038).
+fn resolve(program: &OsStr) -> Result<PathBuf> {
+    which::which(program).map_err(|e| Error::NotInstalled {
+        program: program.to_string_lossy().into_owned(),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()),
+    })
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub mod harness;
 pub mod jobs;
 pub mod merge;
 pub mod plan;
+pub mod proc;
 pub mod profile;
 pub mod project;
 pub mod prompt;
@@ -66,9 +67,18 @@ pub enum Error {
     #[error("{0}")]
     UnknownJob(String),
 
-    /// Not available on this platform.
+    /// Not available on this machine; the message says why and what would
+    /// make it work.
     #[error("{0}")]
     Unsupported(String),
+
+    /// A program to run isn't installed (or not where its variable says).
+    #[error("{detail} (needed by {needed_by})")]
+    MissingProgram {
+        program: String,
+        needed_by: String,
+        detail: String,
+    },
 
     #[error("`{command}` failed with {status}{}", tail(.stderr))]
     CommandFailed {
@@ -103,7 +113,7 @@ impl Error {
     /// and `2` is a usage error (clap); neither is an `Error`.
     pub fn exit_code(&self) -> i32 {
         match self {
-            Error::MissingTools(_) => 3,
+            Error::MissingTools(_) | Error::MissingProgram { .. } => 3,
             Error::NotARepo { .. }
             | Error::Environment(_)
             | Error::Io { .. }
@@ -122,6 +132,7 @@ impl Error {
     pub fn kind(&self) -> &'static str {
         match self {
             Error::MissingTools(_) => "missing-tools",
+            Error::MissingProgram { .. } => "missing-program",
             Error::NotARepo { .. } => "not-a-repo",
             Error::Environment(_) => "environment",
             Error::UnknownStack { .. } => "unknown-stack",
@@ -164,7 +175,11 @@ impl Error {
             }
             Error::InvalidHarness { .. } => "fix the profile (docs/harness-spec.md)".to_owned(),
             Error::UnknownJob(_) => "list jobs with `atelier jobs --all`".to_owned(),
-            Error::Unsupported(_) => "run it on Linux or macOS".to_owned(),
+            Error::Unsupported(_) => "see the message for what would make it work".to_owned(),
+            Error::MissingProgram { program, .. } => format!(
+                "install `{program}` (or set ATELIER_{}); `atelier doctor` checks every tool",
+                program.to_ascii_uppercase().replace('-', "_")
+            ),
             Error::CommandFailed { .. } | Error::ToolFailed { .. } => {
                 "fix the cause shown above, then re-run; finished steps are skipped".to_owned()
             }

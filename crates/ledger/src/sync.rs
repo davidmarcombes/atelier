@@ -441,7 +441,11 @@ fn remote_pins(refs: &BTreeMap<String, Oid>) -> impl Iterator<Item = Oid> + '_ {
 
 /// Run `git --git-dir <dir> <args>`; non-zero exit becomes `Error::GitCommand`.
 fn git(store: &Store, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let program = which::which("git").map_err(|e| Error::MissingProgram {
+        program: "git".to_owned(),
+        detail: e.to_string(),
+    })?;
+    let out = Command::new(program)
         .arg("--git-dir")
         .arg(store.repo.git_dir())
         .args(args)

@@ -9,7 +9,7 @@ pub mod spec;
 pub mod stages;
 pub mod store;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -26,21 +26,6 @@ use store::Runtime;
 pub const DEFAULT_WORKSPACES: &str = "../{repo}-ws/{job_id}";
 /// Default base revision.
 pub const DEFAULT_BASE: &str = "main";
-
-/// Resolve `..` and `.` without touching the file system.
-fn normalize(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
 
 /// Profiles available in the repository at `root`.
 pub fn harnesses(root: &Path) -> Result<Harnesses> {
@@ -91,7 +76,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
                     abs.display()
                 )));
             }
-            Some(abs.display().to_string())
+            Some(store::portable(root, &abs))
         }
         None => None,
     };
@@ -134,7 +119,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             },
             model: model.clone(),
             base: None,
-            workspace: normalize(&root.join(rel)).display().to_string(),
+            workspace: store::portable(root, &root.join(rel)),
             pid: None,
             agent_pid: None,
             created: now,
@@ -171,11 +156,12 @@ pub fn execute(
     job.pid = Some(std::process::id());
     rt.save_job(job)?;
     let cancel = Arc::new(AtomicBool::new(false));
-    detach::catch_signals(&cancel);
+    crate::proc::catch_stop(&cancel);
     let ctx = stages::Ctx {
         rt,
         harness: h,
         cancel,
+        cancel_file: rt.file(&job.id, detach::CANCEL_FILE),
         progress,
     };
     Ok(stages::execute(&ctx, job))
@@ -183,6 +169,12 @@ pub fn execute(
 
 /// `__job-exec <id>`: run a job `run --detach` created.
 pub fn exec_detached(root: &Path, id: &str) -> Result<JobResult> {
+    // First: leave the parent's session (unix) or keep the job's Job
+    // Object reachable for `cancel` (Windows). Without it, `cancel` can
+    // still stop the job through its cancel file, so carry on.
+    if let Err(e) = crate::proc::adopt_detached(&crate::proc::job_name(id)) {
+        eprintln!("atelier: warning: detaching job {id}: {e}");
+    }
     let rt = Runtime::open(root)?;
     let mut job = rt.load_job(id)?;
     let all = harnesses(root)?;
@@ -385,15 +377,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ages_and_paths() {
+    fn ages() {
         assert_eq!(parse_age("90").unwrap(), Duration::from_secs(90));
         assert_eq!(parse_age("30m").unwrap(), Duration::from_mins(30));
         assert_eq!(parse_age("7d").unwrap(), Duration::from_hours(7 * 24));
         assert!(parse_age("7w").is_err());
         assert!(parse_age("d").is_err());
-        assert_eq!(
-            normalize(Path::new("/w/shop/../shop-ws/./j1")),
-            PathBuf::from("/w/shop-ws/j1")
-        );
     }
 }

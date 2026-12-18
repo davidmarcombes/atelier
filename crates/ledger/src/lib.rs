@@ -103,6 +103,9 @@ pub enum Error {
     )]
     EventsDiverged(MachineId),
 
+    #[error("`{program}` not found on PATH ({detail})")]
+    MissingProgram { program: String, detail: String },
+
     #[error("{0} changed concurrently; retry")]
     Concurrent(String),
 
@@ -165,6 +168,7 @@ impl Error {
             Error::LockTimeout { .. } => "lock-timeout",
             Error::EventsDiverged(_) => "events-diverged",
             Error::Concurrent(_) => "concurrent",
+            Error::MissingProgram { .. } => "missing-program",
             Error::GitCommand { .. } => "git-failed",
             Error::PushRejected(_) => "push-rejected",
             Error::Git { .. } => "git",

@@ -21,7 +21,9 @@ At startup it prints `http://127.0.0.1:<port>/?t=<token>`. Open that URL.
 1. **Separate process, file-based.** The viewer reads each tool's state through
    that tool's library crate (`ledger::query`, `ledger::commands`,
    `issues::api`). It never parses ledger files, refs or git-bug output itself.
-   A missing read function is added to the library, with tests.
+   A missing read function is added to the library, with tests. Files it
+   does read itself (`.atelier/gates.toml`) go through `ledger::files::read`,
+   which retries once while another process replaces the file [0038].
 2. **Read-only, with one exception.** The only write is creating an issue,
    through `issues::api::Issues::create`.
 3. **One repository** per process. Nothing in the source interface assumes a

@@ -35,10 +35,11 @@ pub fn required_gates(dir: &Path) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(root.join(".atelier/gates.toml")) else {
+    // Retries once: `atelier` may be replacing the file (ADR 0038).
+    let Ok(Some(bytes)) = ledger::files::read(&root.join(".atelier/gates.toml")) else {
         return Vec::new();
     };
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+    let Ok(doc) = String::from_utf8_lossy(&bytes).parse::<toml_edit::DocumentMut>() else {
         return Vec::new();
     };
     doc.get("gate")
@@ -427,6 +428,48 @@ pub fn tile_stat(events: &[Event], now: OffsetDateTime) -> Html {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Readers never see a half-written `gates.toml` while it is replaced
+    /// over and over, on every OS (ADR 0038).
+    #[test]
+    fn required_gates_reads_survive_concurrent_rewrites() {
+        let root = std::env::temp_dir().join(format!("viewer-gates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".atelier")).unwrap();
+        std::fs::create_dir_all(root.join(".jj")).unwrap();
+        let file = root.join(".atelier/gates.toml");
+        let text = |n: usize| {
+            use std::fmt::Write as _;
+            let mut t = String::new();
+            for i in 0..20 {
+                let required = i % 2 == 0;
+                let _ = write!(
+                    t,
+                    "[[gate]]\nname = \"g{i}\"\nrun = [\"x\"]\n\
+                     required_for_promote = {required}\n# {n}\n"
+                );
+            }
+            t
+        };
+        ledger::files::write_atomic(&file, text(0).as_bytes()).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 1..200 {
+                    ledger::files::write_atomic(&file, text(n).as_bytes()).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                        assert_eq!(required_gates(&root).len(), 10);
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn formats() {

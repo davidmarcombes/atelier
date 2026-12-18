@@ -14,7 +14,7 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/ledger/`      | the `ledger` CLI and library                          |
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
-| `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`           |
+| `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`, jobs     |
 | `crates/cliout/`      | output formats shared by the three CLIs               |
 | `templates/`          | atelier's tools list, stack profiles, project templates |
 | `docs/design.md`      | one page: design principles, tools and libraries reused |
@@ -22,10 +22,11 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
 | `docs/issues-spec.md` | DRAFT spec: issue labels, commands, JSON, ready queue |
 | `docs/viewer-spec.md` | DRAFT spec: viewer sources, routes, security, live    |
-| `docs/runtime-spec.md`| DRAFT spec: orchestrator runtime files (not built)    |
+| `docs/runtime-spec.md`| DRAFT spec: job runtime files (`atelier run`)         |
+| `docs/harness-spec.md`| DRAFT spec: harness profiles, usage parsers           |
 | `docs/atelier-spec.md`| DRAFT spec: atelier commands, stack profiles, init    |
 | `docs/cli-conventions.md` | DRAFT: `--format`, compact output, `--help` examples |
-| `docs/gates-spec.md`  | DRAFT spec: `gates.toml` format (no runner yet)       |
+| `docs/gates-spec.md`  | DRAFT spec: `gates.toml`, `gates run` contract        |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |

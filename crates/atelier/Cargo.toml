@@ -27,6 +27,12 @@ thiserror = { workspace = true }
 time = { workspace = true }
 toml_edit = { workspace = true }
 
+# Jobs (ADR 0036): signal process groups and catch SIGTERM without
+# `unsafe`. Both were already in Cargo.lock through gix.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+signal-hook = { workspace = true }
+
 [lints]
 workspace = true
 

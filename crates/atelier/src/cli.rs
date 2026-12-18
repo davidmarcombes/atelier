@@ -22,8 +22,8 @@ use crate::{Error, Result};
     about = "Project-level chores for atelier workshops",
     disable_help_subcommand = true,
     after_help = "Examples (more in `atelier <command> --help`):
-  atelier doctor
-  atelier init --repo ../shop --stack rust --machine-id laptop"
+  atelier status
+  atelier run a1b2c3d --harness claude-code-default --detach"
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -55,6 +55,154 @@ pub enum Command {
   atelier sync --no-push
   atelier sync --remote backup")]
     Sync(SyncArgs),
+    /// Run an agent on an issue in a fresh workspace, then record and gate its work.
+    #[command(after_help = "Examples:
+  atelier run a1b2c3d --harness claude-code-default
+  atelier run a1b2c3d --model opus --detach
+  atelier run a1b2c3d --prompt-file notes.md --keep-workspace")]
+    Run(RunArgs),
+    /// List running jobs (or all), or clean finished ones.
+    #[command(after_help = "Examples:
+  atelier jobs
+  atelier jobs --all --issue a1b2c3d
+  atelier jobs clean --older-than 7d")]
+    Jobs(JobsArgs),
+    /// Wait for jobs; the exit code says how they ended.
+    #[command(after_help = "Examples:
+  atelier wait 20261218-093002-k3f9
+  atelier wait --any --timeout 600
+  atelier wait --all")]
+    Wait(WaitArgs),
+    /// Print or follow a job's agent and gates output.
+    #[command(after_help = "Examples:
+  atelier logs k3f9
+  atelier logs k3f9 --tail 40
+  atelier logs k3f9 -f")]
+    Logs(LogsArgs),
+    /// Cancel a running job (Linux and macOS).
+    #[command(after_help = "Examples:
+  atelier cancel k3f9")]
+    Cancel(CancelArgs),
+    /// Ready issues, running jobs, recent results and warnings, in brief.
+    #[command(after_help = "Examples:
+  atelier status
+  atelier status --json")]
+    Status(StatusArgs),
+    /// Run a job created by `run --detach` (internal).
+    #[command(name = "__job-exec", hide = true)]
+    JobExec(JobExecArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Issue id (or unique prefix).
+    pub issue: String,
+    /// Harness profile (default: jobs.harness in .atelier/project.toml).
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Model (default: the harness's `default_model`).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Revision to start from (default: jobs.base in project.toml, else main).
+    #[arg(long)]
+    pub base: Option<String>,
+    /// File appended to the rendered prompt.
+    #[arg(long)]
+    pub prompt_file: Option<PathBuf>,
+    /// Gate policy, passed to `gates run --policy`.
+    #[arg(long)]
+    pub policy: Option<String>,
+    /// Print the job id and run in the background (Linux and macOS).
+    #[arg(long)]
+    pub detach: bool,
+    /// Keep the workspace after the job (failed jobs always keep it).
+    #[arg(long)]
+    pub keep_workspace: bool,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct JobsArgs {
+    /// Also finished jobs.
+    #[arg(long)]
+    pub all: bool,
+    /// Only jobs for this issue (short id or prefix).
+    #[arg(long)]
+    pub issue: Option<String>,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+    #[command(subcommand)]
+    pub action: Option<JobsAction>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JobsAction {
+    /// Remove finished job directories, lost jobs and leftover workspaces.
+    #[command(after_help = "Examples:
+  atelier jobs clean
+  atelier jobs clean --older-than 7d")]
+    Clean(CleanArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Keep finished jobs younger than this (30m, 12h, 7d; default 0).
+    #[arg(long, default_value = "0", value_parser = crate::jobs::parse_age)]
+    pub older_than: std::time::Duration,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// Jobs to wait for (default: every running job).
+    pub jobs: Vec<String>,
+    /// Return when one of them is done.
+    #[arg(long, conflicts_with = "all")]
+    pub any: bool,
+    /// Return when all are done (the default).
+    #[arg(long)]
+    pub all: bool,
+    /// Give up after this many seconds (exit 124).
+    #[arg(long)]
+    pub timeout: Option<f64>,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    pub job: String,
+    /// Only the last N lines.
+    #[arg(long)]
+    pub tail: Option<usize>,
+    /// Keep printing until the job is done.
+    #[arg(short = 'f', long)]
+    pub follow: bool,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CancelArgs {
+    pub job: String,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct JobExecArgs {
+    pub id: String,
+    #[arg(long)]
+    pub repo: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -219,6 +367,22 @@ fn absolute(p: Option<&Path>) -> Result<PathBuf> {
 
 impl Cli {
     pub fn run(&self) -> Outcome {
+        let changes = match &self.command {
+            Command::Run(_) => Some("run"),
+            Command::Cancel(_) => Some("cancel"),
+            Command::Jobs(JobsArgs {
+                action: Some(JobsAction::Clean(_)),
+                ..
+            }) => Some("jobs clean"),
+            _ => None,
+        };
+        if self.dry_run
+            && let Some(cmd) = changes
+        {
+            return Outcome::err(Error::Environment(format!(
+                "`{cmd}` has no --dry-run; it would change things"
+            )));
+        }
         match &self.command {
             Command::Init(a) => self.init(a),
             Command::Doctor(a) => match self.doctor(a) {
@@ -226,9 +390,140 @@ impl Cli {
                 Err(e) => Outcome::err(e),
             },
             Command::Sync(a) => self.sync(a),
+            Command::Run(a) => self.run_job(a),
+            Command::Jobs(a) => wrap(jobs_cmd(a)),
+            Command::Wait(a) => wrap(wait(a)),
+            Command::Logs(a) => wrap(logs(a, self.format.resolve())),
+            Command::Cancel(a) => wrap(cancel(a)),
+            Command::Status(a) => wrap(status(a)),
+            Command::JobExec(a) => match crate::jobs::exec_detached(&a.repo, &a.id) {
+                Ok(r) => Outcome::ok(result_output(&r)),
+                Err(e) => Outcome::err(e),
+            },
         }
     }
 
+    fn run_job(&self, a: &RunArgs) -> Outcome {
+        let format = self.format.resolve();
+        let prepared = (|| {
+            if a.detach && !cfg!(unix) {
+                return Err(Error::Unsupported(crate::jobs::detach::UNSUPPORTED.into()));
+            }
+            let root = repo_root(a.repo.as_deref())?;
+            let req = crate::jobs::Request {
+                issue: a.issue.clone(),
+                harness: a.harness.clone(),
+                model: a.model.clone(),
+                base: a.base.clone(),
+                prompt_file: a.prompt_file.clone(),
+                policy: a.policy.clone(),
+                keep_workspace: a.keep_workspace,
+                detach: a.detach,
+            };
+            crate::jobs::create(&root, &req)
+        })();
+        let (rt, harness, mut job) = match prepared {
+            Ok(x) => x,
+            Err(e) => return Outcome::err(e),
+        };
+        let mut warnings = Vec::new();
+        if !harness.sandboxed() {
+            warnings.push((
+                "unsandboxed",
+                format!(
+                    "worker is NOT sandboxed: harness `{}` has an empty sandbox.wrap",
+                    harness.name
+                ),
+            ));
+        }
+        if a.detach {
+            if let Err(e) = crate::jobs::detach::start(&rt, &job.id) {
+                return Outcome::err(e);
+            }
+            let mut human = format!(
+                "started job {}\n  atelier logs -f {0}\n  atelier wait {0}\n",
+                job.id
+            );
+            for (_, w) in &warnings {
+                let _ = writeln!(human, "atelier: WARNING: {w}");
+            }
+            return Outcome::ok(Output {
+                json: serde_json::json!({ "job": job.id, "detached": true,
+                    "warnings": warnings.iter().map(|(_, w)| w).collect::<Vec<_>>() }),
+                human,
+                compact: cliout::line(&[job.id.as_str()]) + "\n",
+                warnings,
+                code: 0,
+            });
+        }
+        // The unsandboxed warning is printed as the agent starts.
+        let progress = move |class: &str, msg: &str| match format {
+            Format::Human if class == "stage" => eprintln!("atelier: [{msg}]"),
+            Format::Human => eprintln!("atelier: WARNING: {msg}"),
+            Format::Compact if class != "stage" => {
+                eprintln!("{}", cliout::warning_line(class, msg));
+            }
+            _ => {}
+        };
+        match crate::jobs::execute(&rt, &harness, &mut job, &progress) {
+            Ok(r) => {
+                let mut out = result_output(&r);
+                if format == Format::Json {
+                    out.json["warnings"] =
+                        serde_json::json!(warnings.iter().map(|(_, w)| w).collect::<Vec<_>>());
+                }
+                Outcome::ok(out)
+            }
+            Err(e) => Outcome::err(e),
+        }
+    }
+}
+
+fn jobs_cmd(a: &JobsArgs) -> Result<Output> {
+    if let Some(JobsAction::Clean(c)) = &a.action {
+        let root = repo_root(c.repo.as_deref())?;
+        let rt = crate::jobs::store::Runtime::open(&root)?;
+        let cleaned = crate::jobs::clean(&rt, c.older_than)?;
+        let mut human = String::new();
+        let mut compact = String::new();
+        for c in &cleaned {
+            let _ = writeln!(human, "removed {:<9} {} ({})", c.kind, c.name, c.path);
+            push(&mut compact, &[c.kind, c.name.as_str(), c.path.as_str()]);
+        }
+        if cleaned.is_empty() {
+            human.push_str("nothing to clean\n");
+        }
+        return Ok(Output {
+            json: serde_json::json!({ "removed": to_json(&cleaned) }),
+            human,
+            compact,
+            warnings: Vec::new(),
+            code: 0,
+        });
+    }
+    let root = repo_root(a.repo.as_deref())?;
+    let rt = crate::jobs::store::Runtime::open(&root)?;
+    let list: Vec<_> = rt
+        .jobs()?
+        .iter()
+        .map(|j| rt.summary(j))
+        .filter(|s| a.all || matches!(s.status, "running" | "lost"))
+        .filter(|s| {
+            a.issue
+                .as_ref()
+                .is_none_or(|i| s.issue.starts_with(i.as_str()))
+        })
+        .collect();
+    Ok(Output {
+        json: serde_json::json!({ "jobs": to_json(&list) }),
+        human: jobs_human(&list),
+        compact: jobs_compact(&list),
+        warnings: Vec::new(),
+        code: 0,
+    })
+}
+
+impl Cli {
     fn init(&self, a: &InitArgs) -> Outcome {
         let prepared = (|| {
             let profiles = Profiles::load(profile::user_dir().as_deref())?;
@@ -366,6 +661,478 @@ impl Cli {
             error,
         }
     }
+}
+
+fn wrap(r: Result<Output>) -> Outcome {
+    match r {
+        Ok(o) => Outcome::ok(o),
+        Err(e) => Outcome::err(e),
+    }
+}
+
+/// The repository containing `repo` (or the current directory).
+fn repo_root(repo: Option<&Path>) -> Result<PathBuf> {
+    let start = absolute(repo)?;
+    doctor::find_root(&start).ok_or_else(|| Error::NotARepo {
+        path: start.display().to_string(),
+    })
+}
+
+// ------------------------------------------------------------------ jobs
+
+use crate::jobs::spec::{JobResult, Shown};
+use crate::jobs::store::Summary;
+
+/// `<job> <outcome> <stage> <tree8|-> <issue|-> <summary>`.
+fn result_line(out: &mut String, r: &JobResult) {
+    push(
+        out,
+        &[
+            r.job.as_str(),
+            r.outcome.as_str(),
+            r.stage.as_str(),
+            opt(r.candidate.as_ref().map(|c| cliout::short(&c.tree))),
+            opt(r.issue.as_deref()),
+            nonempty(&r.summary),
+        ],
+    );
+}
+
+fn result_human(h: &mut String, r: &JobResult) {
+    let _ = writeln!(
+        h,
+        "job {}: {} (issue {}, {})",
+        r.job,
+        r.outcome.as_str(),
+        r.issue.as_deref().unwrap_or("-"),
+        r.summary
+    );
+    if let Some(c) = &r.candidate {
+        let _ = writeln!(
+            h,
+            "  candidate {} (commit {})",
+            cliout::short(&c.tree),
+            cliout::short(&c.commit)
+        );
+    }
+    let _ = writeln!(
+        h,
+        "  harness {}, model {}",
+        r.harness.as_deref().unwrap_or("-"),
+        r.model
+    );
+    let u = &r.usage;
+    let n = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), |v| v.to_string());
+    let _ = writeln!(
+        h,
+        "  tokens in {} out {} cached {}, turns {}, cost {}, {}",
+        n(u.tokens_in),
+        n(u.tokens_out),
+        n(u.tokens_cached),
+        n(u.turns),
+        u.cost_usd.map_or_else(
+            || "?".to_owned(),
+            |c| format!("${}", crate::usage::decimal(c))
+        ),
+        r.duration_s
+            .map_or_else(|| "?s".to_owned(), |d| format!("{d:.0}s")),
+    );
+    let _ = writeln!(
+        h,
+        "  workspace {} {}",
+        if r.workspace.kept {
+            "kept at"
+        } else {
+            "removed:"
+        },
+        r.workspace.path
+    );
+    for w in &r.warnings {
+        let _ = writeln!(h, "  warning: {w}");
+    }
+}
+
+fn result_output(r: &JobResult) -> Output {
+    let mut human = String::new();
+    result_human(&mut human, r);
+    let mut compact = String::new();
+    result_line(&mut compact, r);
+    Output {
+        json: serde_json::json!({ "result": to_json(r) }),
+        human,
+        compact,
+        warnings: r.warnings.iter().map(|w| ("job", w.clone())).collect(),
+        code: r.outcome.exit_code(),
+    }
+}
+
+/// `<id> <issue> <harness> <model> <stage> <elapsed_s> <status>`.
+fn jobs_compact(list: &[Summary]) -> String {
+    let mut out = String::new();
+    for s in list {
+        push(
+            &mut out,
+            &[
+                s.id.as_str(),
+                s.issue.as_str(),
+                s.harness.as_str(),
+                s.model.as_str(),
+                s.stage.as_str(),
+                &s.elapsed_s.to_string(),
+                s.status,
+            ],
+        );
+    }
+    out
+}
+
+fn elapsed(secs: i64) -> String {
+    match secs {
+        ..60 => format!("{secs}s"),
+        60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
+    }
+}
+
+fn jobs_human(list: &[Summary]) -> String {
+    if list.is_empty() {
+        return "no jobs\n".to_owned();
+    }
+    let mut h = String::new();
+    let _ = writeln!(
+        h,
+        "{:<20} {:<8} {:<9} {:<8} {:<13} harness / model",
+        "job", "issue", "stage", "elapsed", "status"
+    );
+    for s in list {
+        let _ = writeln!(
+            h,
+            "{:<20} {:<8} {:<9} {:<8} {:<13} {} / {}",
+            s.id,
+            s.issue,
+            s.stage.as_str(),
+            elapsed(s.elapsed_s),
+            s.status,
+            s.harness,
+            s.model
+        );
+    }
+    h
+}
+
+fn wait(a: &WaitArgs) -> Result<Output> {
+    let root = repo_root(a.repo.as_deref())?;
+    let rt = crate::jobs::store::Runtime::open(&root)?;
+    let ids = if a.jobs.is_empty() {
+        rt.jobs()?
+            .iter()
+            .filter(|j| rt.shown(j) == Shown::Running)
+            .map(|j| j.id.clone())
+            .collect()
+    } else {
+        a.jobs
+            .iter()
+            .map(|q| rt.resolve(q))
+            .collect::<Result<Vec<_>>>()?
+    };
+    let timeout = a
+        .timeout
+        .map(|t| std::time::Duration::from_secs_f64(t.max(0.0)));
+    let (waited, timed_out) = crate::jobs::wait(&rt, &ids, a.any, timeout)?;
+    let mut human = String::new();
+    let mut compact = String::new();
+    let mut json = Vec::new();
+    for w in &waited {
+        if let Some(r) = &w.result {
+            result_human(&mut human, r);
+            result_line(&mut compact, r);
+        } else {
+            let issue = w.job.issue.as_ref().map(|i| i.short.as_str());
+            let _ = writeln!(
+                human,
+                "job {}: {} (issue {}, stage {})",
+                w.job.id,
+                w.shown.label(),
+                issue.unwrap_or("-"),
+                w.job.stage.as_str()
+            );
+            push(
+                &mut compact,
+                &[
+                    w.job.id.as_str(),
+                    w.shown.label(),
+                    w.job.stage.as_str(),
+                    "-",
+                    opt(issue),
+                    "-",
+                ],
+            );
+        }
+        json.push(serde_json::json!({
+            "job": w.job.id,
+            "status": w.shown.label(),
+            "result": w.result.as_ref().map(to_json),
+        }));
+    }
+    if timed_out {
+        human.push_str("timed out\n");
+    }
+    Ok(Output {
+        json: serde_json::json!({ "jobs": json, "timed_out": timed_out }),
+        human,
+        compact,
+        warnings: if timed_out {
+            vec![("timeout", "not every job finished in time".to_owned())]
+        } else {
+            Vec::new()
+        },
+        code: if timed_out {
+            crate::jobs::spec::TIMEOUT_EXIT
+        } else {
+            crate::jobs::exit_code(&waited)
+        },
+    })
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = lines[lines.len().saturating_sub(n)..].join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+fn logs(a: &LogsArgs, format: Format) -> Result<Output> {
+    use std::io::Write as _;
+    let root = repo_root(a.repo.as_deref())?;
+    let rt = crate::jobs::store::Runtime::open(&root)?;
+    let id = rt.resolve(&a.job)?;
+    let path = rt.file(&id, "out.log");
+    let read = || String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned();
+    let text = read();
+    let shown = a
+        .tail
+        .map_or_else(|| text.clone(), |n| last_lines(&text, n));
+    if a.follow && format != Format::Json {
+        let mut stdout = std::io::stdout();
+        let _ = stdout.write_all(shown.as_bytes());
+        let _ = stdout.flush();
+        let mut done = text.len();
+        loop {
+            let job = rt.load_job(&id)?;
+            let running = rt.shown(&job) == Shown::Running;
+            let now = std::fs::read(&path).unwrap_or_default();
+            if now.len() > done {
+                let _ = stdout.write_all(&now[done..]);
+                let _ = stdout.flush();
+                done = now.len();
+            }
+            if !running {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        return Ok(Output {
+            json: serde_json::Value::Null,
+            human: String::new(),
+            compact: String::new(),
+            warnings: Vec::new(),
+            code: 0,
+        });
+    }
+    Ok(Output {
+        json: serde_json::json!({ "job": id, "log": shown }),
+        human: shown.clone(),
+        compact: shown,
+        warnings: Vec::new(),
+        code: 0,
+    })
+}
+
+fn cancel(a: &CancelArgs) -> Result<Output> {
+    if !cfg!(unix) {
+        return Err(Error::Unsupported(crate::jobs::detach::UNSUPPORTED.into()));
+    }
+    let root = repo_root(a.repo.as_deref())?;
+    let rt = crate::jobs::store::Runtime::open(&root)?;
+    let id = rt.resolve(&a.job)?;
+    let r = crate::jobs::detach::cancel(&rt, &id)?;
+    let mut out = result_output(&r);
+    // Cancelling worked even if the job had finished another way.
+    out.code = 0;
+    Ok(out)
+}
+
+/// Shown by `status`: at most this many of each kind, so the compact
+/// output stays under ~15 lines.
+const STATUS_READY: usize = 3;
+const STATUS_JOBS: usize = 5;
+const STATUS_RESULTS: usize = 3;
+const STATUS_WARNINGS: usize = 3;
+
+fn status(a: &StatusArgs) -> Result<Output> {
+    let root = repo_root(a.repo.as_deref())?;
+    let rt = crate::jobs::store::Runtime::open(&root)?;
+    let state = rt.state()?;
+    let mut warnings: Vec<(&'static str, String)> = Vec::new();
+    let ready = match crate::jobs::ready(&root, STATUS_READY) {
+        Ok(r) => r,
+        Err(e) => {
+            warnings.push(("issues", doctor::first_line(&e)));
+            Vec::new()
+        }
+    };
+    for j in &state.jobs {
+        if j.status == "lost" {
+            warnings.push((
+                "lost",
+                format!("job {} is lost; run `atelier jobs clean`", j.id),
+            ));
+        } else if !j.sandboxed {
+            warnings.push((
+                "unsandboxed",
+                format!("job {} runs an unsandboxed harness", j.id),
+            ));
+        }
+    }
+    let results: Vec<(Summary, Option<JobResult>)> = state
+        .recent
+        .iter()
+        .take(STATUS_RESULTS)
+        .map(|s| (s.clone(), rt.load_result(&s.id).ok().flatten()))
+        .collect();
+
+    let compact = status_compact(&ready, &state, &results, &warnings);
+    let human = status_human(&ready, &state, &results, &warnings);
+    Ok(Output {
+        json: serde_json::json!({
+            "ready": ready.iter().map(|i| serde_json::json!({
+                "id": i.short(), "title": i.title,
+                "prio": i.prio().map(issues::model::Prio::get),
+                "type": i.kind().map(issues::model::Kind::as_str),
+            })).collect::<Vec<_>>(),
+            "running": state.running,
+            "jobs": to_json(&state.jobs),
+            "recent": results.iter().map(|(s, r)| serde_json::json!({
+                "job": to_json(s), "result": r.as_ref().map(to_json),
+            })).collect::<Vec<_>>(),
+            "warnings": warnings.iter().map(|(c, m)| serde_json::json!({"class": c, "message": m})).collect::<Vec<_>>(),
+        }),
+        human,
+        compact,
+        warnings: Vec::new(),
+        code: 0,
+    })
+}
+
+type StatusResults = [(Summary, Option<JobResult>)];
+
+fn status_compact(
+    ready: &[issues::model::Issue],
+    state: &crate::jobs::store::State,
+    results: &StatusResults,
+    warnings: &[(&'static str, String)],
+) -> String {
+    let mut compact = String::new();
+    for i in ready {
+        let prio = i.prio().map(|p| p.get().to_string());
+        push(
+            &mut compact,
+            &[
+                "ready",
+                i.short(),
+                opt(prio.as_deref()),
+                opt(i.kind().map(issues::model::Kind::as_str)),
+                i.title.as_str(),
+            ],
+        );
+    }
+    for j in state.jobs.iter().take(STATUS_JOBS) {
+        push(
+            &mut compact,
+            &[
+                "job",
+                j.id.as_str(),
+                j.issue.as_str(),
+                j.stage.as_str(),
+                &j.elapsed_s.to_string(),
+                j.status,
+            ],
+        );
+    }
+    if state.jobs.len() > STATUS_JOBS {
+        push(
+            &mut compact,
+            &["more-jobs", &(state.jobs.len() - STATUS_JOBS).to_string()],
+        );
+    }
+    for (s, r) in results {
+        push(
+            &mut compact,
+            &[
+                "result",
+                s.id.as_str(),
+                s.issue.as_str(),
+                s.status,
+                r.as_ref().map_or("-", |r| nonempty(&r.summary)),
+            ],
+        );
+    }
+    for (class, w) in warnings.iter().take(STATUS_WARNINGS) {
+        push(&mut compact, &["warn", class, w.as_str()]);
+    }
+
+    compact
+}
+
+fn status_human(
+    ready: &[issues::model::Issue],
+    state: &crate::jobs::store::State,
+    results: &StatusResults,
+    warnings: &[(&'static str, String)],
+) -> String {
+    let mut human = String::new();
+    let _ = writeln!(human, "ready (top {STATUS_READY}):");
+    if ready.is_empty() {
+        let _ = writeln!(human, "  none");
+    }
+    for i in ready {
+        let _ = writeln!(human, "  {} {}", i.short(), i.title);
+    }
+    let _ = writeln!(human, "jobs ({} running):", state.running);
+    if state.jobs.is_empty() {
+        let _ = writeln!(human, "  none");
+    }
+    for j in &state.jobs {
+        let _ = writeln!(
+            human,
+            "  {} {} {} {} {}",
+            j.id,
+            j.issue,
+            j.stage.as_str(),
+            elapsed(j.elapsed_s),
+            j.status
+        );
+    }
+    let _ = writeln!(human, "recent:");
+    if results.is_empty() {
+        let _ = writeln!(human, "  none");
+    }
+    for (s, r) in results {
+        let _ = writeln!(
+            human,
+            "  {} {} {}: {}",
+            s.id,
+            s.issue,
+            s.status,
+            r.as_ref().map_or("-", |r| r.summary.as_str())
+        );
+    }
+    for (_, w) in warnings {
+        let _ = writeln!(human, "warning: {w}");
+    }
+    human
 }
 
 fn label(s: Status, dry_run: bool) -> &'static str {
@@ -566,7 +1333,18 @@ mod tests {
 
     #[test]
     fn every_command_has_examples() {
-        for sub in Cli::command().get_subcommands() {
+        for sub in Cli::command()
+            .get_subcommands()
+            .chain(
+                Cli::command()
+                    .find_subcommand("jobs")
+                    .into_iter()
+                    .flat_map(|j| j.get_subcommands().cloned().collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+                    .iter(),
+            )
+            .filter(|s| !s.is_hide_set())
+        {
             let help = sub
                 .get_after_help()
                 .map_or_else(String::new, ToString::to_string);
@@ -640,6 +1418,99 @@ mod tests {
 
         let report = sync::plan("origin", true);
         insta::assert_snapshot!("sync_compact", sync_compact(&report));
+    }
+
+    fn summary(id: &str, status: &'static str, stage: crate::jobs::spec::Stage) -> Summary {
+        Summary {
+            id: id.into(),
+            issue: "a1b2c3d".into(),
+            title: Some("Parser drops the last line".into()),
+            harness: "claude-code@2.1.285/claude-code-default".into(),
+            model: "sonnet".into(),
+            stage,
+            status,
+            outcome: None,
+            sandboxed: false,
+            created: time::macros::datetime!(2026-12-18 09:30:02 UTC),
+            elapsed_s: 372,
+            workspace: "/w/shop-ws/x".into(),
+            pid: Some(4242),
+        }
+    }
+
+    #[test]
+    fn jobs_compact_output() {
+        use crate::jobs::spec::{Candidate, GatesSummary, Outcome, Stage, WorkspaceInfo};
+        let result = JobResult {
+            v: 1,
+            job: "20261218-093002-k3f9".into(),
+            outcome: Outcome::GatesFailed,
+            stage: Stage::Gating,
+            reason: None,
+            issue: Some("a1b2c3d".into()),
+            candidate: Some(Candidate {
+                tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                change_id: "kxqyzmlp".into(),
+            }),
+            base: None,
+            harness: Some("claude-code@2.1.285/claude-code-default".into()),
+            model: "sonnet".into(),
+            usage: crate::usage::Usage::default(),
+            duration_s: Some(372.0),
+            gates: Some(GatesSummary {
+                passed: false,
+                exit: Some(1),
+                failed: vec!["test".into()],
+            }),
+            workspace: WorkspaceInfo {
+                path: "/w/shop-ws/x".into(),
+                kept: false,
+            },
+            summary: "gates failed: test".into(),
+            warnings: vec![],
+            finished: time::macros::datetime!(2026-12-18 09:41:00 UTC),
+        };
+        let mut lines = String::new();
+        result_line(&mut lines, &result);
+        let list = vec![
+            summary("20261218-093002-k3f9", "running", Stage::Agent),
+            summary("20261218-094510-77aa", "lost", Stage::Gating),
+        ];
+        lines.push_str("--- jobs\n");
+        lines.push_str(&jobs_compact(&list));
+        let state = crate::jobs::store::State {
+            v: 1,
+            updated: time::macros::datetime!(2026-12-18 09:50:00 UTC),
+            running: 1,
+            jobs: (0..7)
+                .map(|i| {
+                    summary(
+                        &format!("20261218-0930{i:02}-k3f9"),
+                        "running",
+                        Stage::Agent,
+                    )
+                })
+                .collect(),
+            recent: vec![],
+        };
+        let results = vec![(
+            summary("20261218-080000-0001", "gates-failed", Stage::Gating),
+            Some(result),
+        )];
+        let warnings: Vec<(&'static str, String)> = (0..5)
+            .map(|i| {
+                (
+                    "unsandboxed",
+                    format!("job {i} runs an unsandboxed harness"),
+                )
+            })
+            .collect();
+        let status = status_compact(&[], &state, &results, &warnings);
+        assert!(status.lines().count() <= 15, "{status}");
+        lines.push_str("--- status\n");
+        lines.push_str(&status);
+        insta::assert_snapshot!("jobs_compact", lines);
     }
 
     #[test]

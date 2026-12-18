@@ -12,7 +12,10 @@ local web UI over both, with an efficiency page comparing harnesses and
 models. Every CLI prints compact, tab-separated output when piped. `atelier`
 sets projects up (`init`, with rust, python, node and none stack profiles),
 checks a machine and a repository (`doctor`) and syncs code, issues and the
-ledger (`sync`). The orchestrator is next.
+ledger (`sync`), and runs agent jobs: `atelier run <issue>` puts an agent on
+an issue in a fresh jj workspace, then records and gates what it produced
+(`--detach`, `wait`, `logs`, `cancel` and `status` for background jobs). A
+`gates` runner and the orchestrator are next.
 
 ## The three layers
 
@@ -38,7 +41,7 @@ agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
-crates/atelier/         the atelier CLI: init, doctor, sync
+crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
 templates/              stack profiles, project templates, tested tool versions
 docs/                   architecture, specs (draft), ADRs

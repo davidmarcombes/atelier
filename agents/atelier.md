@@ -1,7 +1,9 @@
 # atelier CLI: working on `crates/atelier` and `templates/`
 
-Spec: `docs/atelier-spec.md`. Gates format: `docs/gates-spec.md`. Tool
-behaviour atelier relies on: `docs/atelier-spike.md`. ADRs 0029–0032.
+Spec: `docs/atelier-spec.md`. Gates format: `docs/gates-spec.md`. Jobs:
+`docs/runtime-spec.md`, `docs/harness-spec.md`. Tool behaviour atelier
+relies on: `docs/atelier-spike.md`, `docs/jobs-spike.md`. ADRs 0029–0032,
+0036–0037.
 
 ## Rules
 
@@ -9,7 +11,7 @@ behaviour atelier relies on: `docs/atelier-spike.md`. ADRs 0029–0032.
   lists of arguments. Nothing goes through a shell.
 - **Every process goes through `exec`.** `exec::Runner` is the only place
   that spawns processes: `run` (recorded in `init.log`), `probe` (read-only
-  checks). Library calls to `ledger`/`issues` are logged with
+  checks); jobs use `spawn_supervised`/`supervise`/`spawn_detached`. Library calls to `ledger`/`issues` are logged with
   `Runner::record_library` as their CLI equivalent.
 - **Never overwrite a user's file.** A differing file gets
   `<file>.atelier-new`; `.gitignore` and `mise.toml` are only appended to;
@@ -19,6 +21,8 @@ behaviour atelier relies on: `docs/atelier-spike.md`. ADRs 0029–0032.
   inspection in `plan::inspect`, execution in `plan::execute`.
 - atelier owns version control: a stack's init must not create a repository.
 - No pushing from `init`. `sync` never tracks bookmarks itself.
+- **No agent CLI name in code** outside `templates/harnesses/` and
+  `usage.rs` parsers. Job stages never ask the agent to act; they act.
 - Tests that run tools must skip with `SKIPPED <test>: …` when a tool is
   missing, and set `GIT_CEILING_DIRECTORIES` so nothing reaches this
   repository. They work in the system temp dir, not `target/`: `cargo init`
@@ -54,3 +58,23 @@ rendered `agents/*.md` through `tested_versions`.
 `templates/project/` is rendered with minijinja, strict undefined: a typo in
 a variable name fails `init` and the template unit tests. The variables are
 listed in `docs/atelier-spec.md` §3; add new ones to `templates::Vars`.
+
+## Adding a harness profile
+
+1. Run the agent CLI headless by hand in a scratch jj repo: how it takes the
+   prompt (stdin is safest), which env vars leak from a parent session, what
+   it prints on success and on error. Note it in `docs/jobs-spike.md`.
+2. Add `templates/harnesses/<name>.toml` (format: `docs/harness-spec.md`):
+   `agent`, `version_cmd`, `argv`, `stdin`, `env_remove`, `timeout_s`,
+   `default_model`, `usage`, `sandbox`. Unknown keys and placeholders are
+   errors; `harness::tests` load every built-in.
+3. Try it on a scratch repo: `atelier run <issue> --harness <name>`.
+
+## Adding a usage parser
+
+1. Save real output as fixtures under
+   `crates/atelier/tests/fixtures/usage/<parser>/` (success and error runs;
+   zero session ids).
+2. Add a function to `usage.rs`, its id to `PARSERS`, and fixture tests. A
+   value the output doesn't give stays `None`: never write 0 for unknown.
+3. Document the field mapping in `docs/harness-spec.md`.

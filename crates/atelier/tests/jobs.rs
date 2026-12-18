@@ -1,0 +1,730 @@
+//! End-to-end tests of `atelier run` and the job commands, on throwaway jj
+//! repositories under `<system temp>/atelier-it/jobs-<test>/`, with a fake
+//! agent and fake gates (`examples/fake_agent.rs`, `examples/fake_gates.rs`).
+//!
+//! Needs jj, git and git-bug (`ATELIER_<TOOL>` or `PATH`, as atelier finds
+//! them) and the workspace's `ledger` and `issues` binaries next to
+//! `atelier` (`cargo test --workspace`). A test whose tools are missing
+//! prints `SKIPPED` and returns. Detaching, `cancel` and a really lost
+//! process are unix-only; on Windows the tests check that `--detach` and
+//! `cancel` refuse.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+fn program(name: &str) -> String {
+    let mut vars = vec![format!("ATELIER_{}", name.to_uppercase().replace('-', "_"))];
+    if name == "git-bug" {
+        vars.push("ISSUES_GIT_BUG".into());
+    }
+    vars.iter()
+        .find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty()))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+fn bin_dir() -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_atelier"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn sibling(name: &str) -> PathBuf {
+    bin_dir().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// `examples/<name>`, built on first use if `cargo test` didn't build it.
+fn example(name: &str) -> PathBuf {
+    static BUILT: OnceLock<bool> = OnceLock::new();
+    let path = bin_dir()
+        .join("examples")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !path.exists() {
+        BUILT.get_or_init(|| {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            Command::new(cargo)
+                .args(["build", "-p", "atelier", "--examples", "--quiet"])
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+    }
+    assert!(path.exists(), "{} is missing", path.display());
+    path
+}
+
+struct Env {
+    root: PathBuf,
+    repo: PathBuf,
+    issue: String,
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| {
+            panic!(
+                "stdout is not JSON ({e}):\n{}\nstderr:\n{}",
+                self.stdout, self.stderr
+            )
+        })
+    }
+}
+
+fn runs(name: &str, arg: &str) -> bool {
+    Command::new(program(name))
+        .arg(arg)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+const FAKE_PROFILE: &str = r#"name = "fake"
+agent = "fake-agent"
+version_cmd = ["AGENT", "--version"]
+argv = ["AGENT", "{job_id}"]
+stdin = "{prompt_file}"
+cwd = "{workspace}"
+env = { FAKE_JOB = "{job_id}" }
+timeout_s = TIMEOUT
+default_model = "fake-model"
+usage = "claude-code-json"
+sandbox = { wrap = [] }
+"#;
+
+/// A repository with `main`, an initialised ledger, a git-bug identity, one
+/// issue, and a `fake` harness (user profile) with `timeout_s`.
+fn setup(name: &str, timeout_s: u64) -> Option<Env> {
+    let mut missing: Vec<String> = [
+        ("jj", "--version"),
+        ("git", "--version"),
+        ("git-bug", "version"),
+    ]
+    .iter()
+    .filter(|(t, a)| !runs(t, a))
+    .map(|(t, _)| (*t).to_owned())
+    .collect();
+    for b in ["ledger", "issues"] {
+        if !sibling(b).exists() {
+            missing.push(format!("{b} (cargo build --workspace)"));
+        }
+    }
+    if !missing.is_empty() {
+        eprintln!("SKIPPED {name}: missing {}", missing.join(", "));
+        return None;
+    }
+    let root = std::env::temp_dir()
+        .join("atelier-it")
+        .join(format!("jobs-{name}"));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("xdg/atelier/harnesses")).unwrap();
+    std::fs::write(root.join("gitconfig"), "").unwrap();
+    std::fs::write(root.join("jjconfig.toml"), "").unwrap();
+    let agent = example("fake_agent")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(
+        root.join("xdg/atelier/harnesses/fake.toml"),
+        FAKE_PROFILE
+            .replace("AGENT", &agent)
+            .replace("TIMEOUT", &timeout_s.to_string()),
+    )
+    .unwrap();
+    let mut env = Env {
+        repo: root.join("shop"),
+        root,
+        issue: String::new(),
+    };
+    env.tool("jj", &env.root, &["git", "init", "--colocate", "shop"]);
+    std::fs::write(env.repo.join("README.md"), "shop\n").unwrap();
+    env.tool("jj", &env.repo, &["commit", "-m", "base"]);
+    env.tool("jj", &env.repo, &["bookmark", "create", "main", "-r", "@-"]);
+    env.tool(
+        sibling("ledger").to_str().unwrap(),
+        &env.repo,
+        &["init", "--machine", "it-1"],
+    );
+    env.tool(
+        "git-bug",
+        &env.repo,
+        &[
+            "user",
+            "new",
+            "--non-interactive",
+            "-n",
+            "Test Agent",
+            "-e",
+            "agent@example.invalid",
+        ],
+    );
+    let out = env.tool(
+        sibling("issues").to_str().unwrap(),
+        &env.repo,
+        &[
+            "--json",
+            "new",
+            "Parser drops the last line",
+            "--type",
+            "bug",
+            "--prio",
+            "1",
+        ],
+    );
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    env.issue = doc["issue"]["short"]
+        .as_str()
+        .or_else(|| doc["issue"]["id"].as_str())
+        .unwrap()
+        .chars()
+        .take(7)
+        .collect();
+    Some(env)
+}
+
+impl Env {
+    fn env(&self, cmd: &mut Command) {
+        cmd.env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .env("JJ_CONFIG", self.root.join("jjconfig.toml"))
+            .env("JJ_USER", "Test")
+            .env("JJ_EMAIL", "test@example.invalid")
+            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
+            .env("ATELIER_GATES", example("fake_gates"))
+            .env_remove("FAKE_AGENT_MODE")
+            .env_remove("FAKE_GATES_MODE");
+    }
+
+    fn tool(&self, name: &str, dir: &Path, args: &[&str]) -> String {
+        let mut cmd = Command::new(program(name));
+        self.env(&mut cmd);
+        let out = cmd.args(args).current_dir(dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{name} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// `atelier <args>` in the repository, with extra environment.
+    fn atelier(&self, args: &[&str], vars: &[(&str, &str)]) -> Run {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_atelier"));
+        self.env(&mut cmd);
+        cmd.envs(vars.iter().copied());
+        let out = cmd.args(args).current_dir(&self.repo).output().unwrap();
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    /// `atelier --json run <issue> --harness fake <extra>`.
+    fn run(&self, extra: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
+        let mut args = vec!["--json", "run", self.issue.as_str(), "--harness", "fake"];
+        args.extend_from_slice(extra);
+        let r = self.atelier(&args, vars);
+        let doc = r.json();
+        assert!(
+            doc.get("result").is_some() || doc.get("job").is_some(),
+            "{}\n{}",
+            r.stdout,
+            r.stderr
+        );
+        (r.code, doc)
+    }
+
+    fn runtime(&self) -> PathBuf {
+        self.repo.join(".git/atelier/runtime")
+    }
+
+    fn job_file(&self, id: &str, name: &str) -> PathBuf {
+        self.runtime().join("jobs").join(id).join(name)
+    }
+
+    fn doing(&self) -> bool {
+        let out = self.tool(
+            sibling("issues").to_str().unwrap(),
+            &self.repo,
+            &["--json", "show", &self.issue],
+        );
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        doc["doing"]
+            .as_bool()
+            .or_else(|| doc["issue"]["doing"].as_bool())
+            .unwrap()
+    }
+
+    fn ledger_json(&self, args: &[&str]) -> Value {
+        let mut a = vec!["--json"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&self.tool(sibling("ledger").to_str().unwrap(), &self.repo, &a))
+            .unwrap()
+    }
+}
+
+fn alive(pid: u64) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, checked end to end
+fn a_successful_job_is_recorded_gated_and_cleaned_up() {
+    let Some(env) = setup("success", 60) else {
+        return;
+    };
+    let (code, doc) = env.run(&[], &[]);
+    let r = &doc["result"];
+    assert_eq!(code, 0, "{doc:#}");
+    assert_eq!(r["outcome"], "gates-passed");
+    assert_eq!(r["stage"], "gating");
+    assert_eq!(r["harness"], "fake-agent@1.2.3/fake");
+    assert_eq!(r["model"], "fake-model-1", "the model the agent reported");
+    assert_eq!(r["usage"]["tokens_in"], 120);
+    assert_eq!(r["usage"]["tokens_cached"], 1000);
+    assert_eq!(r["usage"]["tokens_out"], 50);
+    assert_eq!(r["usage"]["turns"], 3);
+    assert_eq!(r["gates"]["passed"], true);
+    assert_eq!(r["workspace"]["kept"], false);
+    assert!(
+        doc["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("NOT sandboxed")
+    );
+    let id = r["job"].as_str().unwrap();
+    let tree = r["candidate"]["tree"].as_str().unwrap();
+    let ws = r["workspace"]["path"].as_str().unwrap();
+    assert!(!Path::new(ws).exists(), "workspace removed");
+    assert!(!env.doing(), "issues stop ran");
+
+    // The prompt went to the agent on stdin; the ledger has everything.
+    let prompt = std::fs::read_to_string(env.job_file(id, "prompt.md")).unwrap();
+    assert!(prompt.contains("Parser drops the last line"), "{prompt}");
+    let log = std::fs::read_to_string(env.job_file(id, "out.log")).unwrap();
+    assert!(
+        log.contains(&format!("prompt of {} bytes", prompt.len())),
+        "{log}"
+    );
+    let show = env.ledger_json(&["show", tree]);
+    assert_eq!(show["state"], "recorded", "{show:#}");
+    assert_eq!(show["groups"][0], format!("bug:{}", env.issue));
+    let meta = &show["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["op"] == "record")
+        .unwrap()["meta"];
+    assert_eq!(meta["harness"], "fake-agent@1.2.3/fake");
+    assert_eq!(meta["tokens_in"], "120");
+    assert_eq!(meta["cost_usd"], "0.5");
+    assert_eq!(meta["job"], id);
+    assert!(
+        meta["prompt"]["blob"].is_string(),
+        "prompt stored as a blob"
+    );
+    assert!(meta["base"].as_str().unwrap().len() >= 40);
+    assert!(
+        show["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["op"] == "attest")
+    );
+
+    // Runtime files.
+    let job: Value =
+        serde_json::from_str(&std::fs::read_to_string(env.job_file(id, "job.json")).unwrap())
+            .unwrap();
+    assert_eq!(job["status"], "finished");
+    let stages: Vec<&str> = job["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            "prepare", "prompt", "agent", "snapshot", "record", "gating", "finish"
+        ]
+    );
+    let events = std::fs::read_to_string(env.runtime().join("events.jsonl")).unwrap();
+    assert!(
+        events
+            .lines()
+            .any(|l| l.contains("\"job-finished\"") && l.contains("gates-passed"))
+    );
+    assert!(env.runtime().join("state.json").is_file());
+
+    // The job commands see it.
+    let r = env.atelier(&["jobs", "--all"], &[]);
+    assert_eq!(r.code, 0);
+    let line: Vec<&str> = r.stdout.lines().next().unwrap().split('\t').collect();
+    assert_eq!(line[0], id);
+    assert_eq!(line[6], "gates-passed");
+    let r = env.atelier(&["status"], &[]);
+    assert!(r.stdout.lines().count() <= 15, "{}", r.stdout);
+    assert!(
+        r.stdout
+            .contains(&format!("result\t{id}\t{}\tgates-passed", env.issue)),
+        "{}",
+        r.stdout
+    );
+    let r = env.atelier(&["wait", id], &[]);
+    assert_eq!(r.code, 0);
+    assert!(
+        r.stdout
+            .starts_with(&format!("{id}\tgates-passed\tgating\t")),
+        "{}",
+        r.stdout
+    );
+    let r = env.atelier(&["logs", &id[16..], "--tail", "1"], &[]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout.lines().count(), 1);
+}
+
+#[test]
+fn gate_failures_no_change_and_agent_failures() {
+    let Some(env) = setup("outcomes", 60) else {
+        return;
+    };
+    let (code, doc) = env.run(&[], &[("FAKE_GATES_MODE", "fail")]);
+    assert_eq!(
+        (code, doc["result"]["outcome"].as_str()),
+        (7, Some("gates-failed")),
+        "{doc:#}"
+    );
+    assert_eq!(doc["result"]["gates"]["failed"][0], "test");
+    assert_eq!(doc["result"]["workspace"]["kept"], false);
+
+    let (code, doc) = env.run(&[], &[("FAKE_GATES_MODE", "optional-fail")]);
+    assert_eq!(code, 0, "an optional gate doesn't fail the job: {doc:#}");
+    assert_eq!(doc["result"]["gates"]["failed"][0], "lint");
+
+    let (code, doc) = env.run(&[], &[("FAKE_AGENT_MODE", "nochange")]);
+    assert_eq!(
+        (code, doc["result"]["outcome"].as_str()),
+        (8, Some("no-change")),
+        "{doc:#}"
+    );
+    assert!(doc["result"]["candidate"].is_null());
+    assert_eq!(doc["result"]["stage"], "snapshot");
+
+    let (code, doc) = env.run(&[], &[("FAKE_AGENT_MODE", "fail")]);
+    let r = &doc["result"];
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (9, Some("failed")),
+        "{doc:#}"
+    );
+    assert_eq!(r["stage"], "agent");
+    assert_eq!(r["reason"], "agent exited with code 1");
+    assert!(r["usage"]["tokens_in"].is_null(), "unknown, not zero");
+    assert_eq!(r["usage"]["cost_usd"], 0.01);
+    assert_eq!(
+        r["workspace"]["kept"], true,
+        "failed jobs keep their workspace"
+    );
+    let kept = PathBuf::from(r["workspace"]["path"].as_str().unwrap());
+    assert!(kept.is_dir());
+    assert!(!env.doing());
+    // A kept workspace stays as long as its job does.
+    let c = env.atelier(&["jobs", "clean", "--older-than", "1h"], &[]);
+    assert_eq!(c.code, 0, "{}", c.stderr);
+    assert!(kept.is_dir(), "clean removed a young job's workspace");
+
+    let (code, doc) = env.run(&[], &[("FAKE_GATES_MODE", "error")]);
+    assert_eq!(code, 9, "{doc:#}");
+    assert_eq!(doc["result"]["stage"], "gating");
+    assert!(
+        doc["result"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("gates error (exit 3)")
+    );
+
+    let missing = env.root.join("no-such-gates");
+    let (code, doc) = env.run(&[], &[("ATELIER_GATES", missing.to_str().unwrap())]);
+    assert_eq!(code, 9);
+    assert!(
+        doc["result"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("`gates` is not installed"),
+        "{doc:#}"
+    );
+
+    // Only the jobs that produced a change recorded a candidate.
+    let log = env.ledger_json(&["log", "--group", &format!("bug:{}", env.issue)]);
+    let records = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["op"] == "record")
+        .count();
+    assert_eq!(records, 4, "{log:#}");
+
+    // Bad requests fail before a job exists.
+    let r = env.atelier(&["run", &env.issue, "--harness", "nope"], &[]);
+    assert_eq!(r.code, 5);
+    assert!(
+        r.stderr.starts_with("error\tunknown-harness\t"),
+        "{}",
+        r.stderr
+    );
+    let r = env.atelier(&["run", &env.issue], &[]);
+    assert_eq!(r.code, 5, "no harness given or configured");
+}
+
+#[test]
+fn a_timeout_kills_the_agent_and_its_children() {
+    let Some(env) = setup("timeout", 2) else {
+        return;
+    };
+    let pids = env.root.join("pids");
+    let start = Instant::now();
+    let (code, doc) = env.run(
+        &[],
+        &[
+            ("FAKE_AGENT_MODE", "sleep"),
+            ("FAKE_AGENT_SLEEP", "120"),
+            ("FAKE_AGENT_PIDS", pids.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(code, 9, "{doc:#}");
+    assert_eq!(doc["result"]["stage"], "agent");
+    assert_eq!(doc["result"]["reason"], "agent timed out after 2s");
+    let text = std::fs::read_to_string(&pids).unwrap();
+    for pid in text.split_whitespace() {
+        let pid: u64 = pid.parse().unwrap();
+        wait_until("the agent's processes to die", 10, || !alive(pid));
+    }
+}
+
+#[test]
+fn lost_jobs_are_reported_and_cleaned() {
+    let Some(env) = setup("lost", 60) else {
+        return;
+    };
+    // A finished job, turned back into "running" with no process behind it.
+    let (_, doc) = env.run(&["--keep-workspace"], &[("FAKE_AGENT_MODE", "fail")]);
+    let id = doc["result"]["job"].as_str().unwrap().to_owned();
+    let ws = PathBuf::from(doc["result"]["workspace"]["path"].as_str().unwrap());
+    let path = env.job_file(&id, "job.json");
+    let mut job: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    job["status"] = "running".into();
+    job["stage"] = "agent".into();
+    job["outcome"] = Value::Null;
+    std::fs::write(&path, job.to_string()).unwrap();
+    std::fs::remove_file(env.job_file(&id, "result.json")).unwrap();
+
+    let r = env.atelier(&["jobs"], &[]);
+    assert!(r.stdout.trim_end().ends_with("\tlost"), "{}", r.stdout);
+    let r = env.atelier(&["wait", &id], &[]);
+    assert_eq!(r.code, 9);
+    let r = env.atelier(&["status"], &[]);
+    assert!(r.stdout.contains("warn\tlost\t"), "{}", r.stdout);
+    let r = env.atelier(&["--json", "jobs", "clean"], &[]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let kinds: Vec<String> = r.json()["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            format!(
+                "{}:{}",
+                c["kind"].as_str().unwrap(),
+                c["name"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert!(kinds.contains(&format!("lost-job:{id}")), "{kinds:?}");
+    assert!(kinds.contains(&format!("workspace:{id}")), "{kinds:?}");
+    assert!(!ws.exists());
+    assert!(!env.job_file(&id, "job.json").exists());
+    let r = env.atelier(&["jobs", "--all"], &[]);
+    assert_eq!(r.stdout, "");
+}
+
+#[cfg(windows)]
+#[test]
+fn detach_and_cancel_refuse_on_windows() {
+    let Some(env) = setup("windows", 60) else {
+        return;
+    };
+    let r = env.atelier(&["run", &env.issue, "--harness", "fake", "--detach"], &[]);
+    assert_eq!(r.code, 4);
+    assert!(r.stderr.starts_with("error\tunsupported\t"), "{}", r.stderr);
+    let r = env.atelier(&["cancel", "x"], &[]);
+    assert_eq!(r.code, 4);
+    assert!(r.stderr.contains("Job Object"), "{}", r.stderr);
+}
+
+#[cfg(unix)]
+fn detach(env: &Env, vars: &[(&str, &str)]) -> String {
+    let r = env.atelier(&["run", &env.issue, "--harness", "fake", "--detach"], vars);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.starts_with("warning\tunsandboxed\t"),
+        "{}",
+        r.stderr
+    );
+    let id = r.stdout.trim().to_owned();
+    assert_eq!(r.stdout, format!("{id}\n"), "only the id");
+    id
+}
+
+#[cfg(unix)]
+fn job_json(env: &Env, id: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(env.job_file(id, "job.json")).unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn detach_then_wait() {
+    let Some(env) = setup("detach", 60) else {
+        return;
+    };
+    let a = detach(
+        &env,
+        &[("FAKE_AGENT_MODE", "sleep"), ("FAKE_AGENT_SLEEP", "2")],
+    );
+    let b = detach(&env, &[("FAKE_AGENT_MODE", "nochange")]);
+    let r = env.atelier(&["jobs"], &[]);
+    assert!(r.stdout.contains(&a), "{}", r.stdout);
+    let r = env.atelier(&["wait", "--any", &a, &b], &[]);
+    assert_eq!(r.code, 8, "b finishes first: {}", r.stdout);
+    let r = env.atelier(&["wait", "--timeout", "0.2"], &[]);
+    assert_eq!(r.code, 124, "a is still sleeping: {}", r.stdout);
+    let r = env.atelier(&["wait", &a, &b], &[]);
+    assert_eq!(r.code, 8, "worst of gates-passed (0) and no-change (8)");
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with(&format!("{a}\tgates-passed\t")),
+        "{}",
+        r.stdout
+    );
+    let job = job_json(&env, &a);
+    assert!(
+        job["pid"].as_u64().is_some(),
+        "the background process recorded its pid"
+    );
+    assert_eq!(job["spec"]["detach"], true);
+    let r = env.atelier(&["logs", &a], &[]);
+    assert!(r.stdout.contains("== atelier: gates:"), "{}", r.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_stops_the_agent_and_finishes_the_job() {
+    let Some(env) = setup("cancel", 600) else {
+        return;
+    };
+    let pids = env.root.join("pids");
+    let id = detach(
+        &env,
+        &[
+            ("FAKE_AGENT_MODE", "sleep"),
+            ("FAKE_AGENT_SLEEP", "300"),
+            ("FAKE_AGENT_PIDS", pids.to_str().unwrap()),
+        ],
+    );
+    wait_until("the agent to start", 30, || pids.exists());
+    assert!(env.doing(), "issues start ran");
+    let r = env.atelier(&["--json", "cancel", &id[16..]], &[]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let doc = r.json();
+    assert_eq!(doc["result"]["outcome"], "cancelled");
+    assert_eq!(doc["result"]["stage"], "agent");
+    assert_eq!(doc["result"]["workspace"]["kept"], false);
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let pid: u64 = pid.parse().unwrap();
+        wait_until("the agent's processes to die", 10, || !alive(pid));
+    }
+    assert!(!env.doing(), "issues stop ran");
+    let r = env.atelier(&["wait", &id], &[]);
+    assert_eq!(r.code, 10);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_job_process_is_lost() {
+    let Some(env) = setup("killed", 600) else {
+        return;
+    };
+    let pids = env.root.join("pids");
+    let id = detach(
+        &env,
+        &[
+            ("FAKE_AGENT_MODE", "sleep"),
+            ("FAKE_AGENT_SLEEP", "300"),
+            ("FAKE_AGENT_PIDS", pids.to_str().unwrap()),
+        ],
+    );
+    wait_until("the agent to start", 30, || pids.exists());
+    let pid = job_json(&env, &id)["pid"].as_u64().unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_until("the job to be lost", 10, || {
+        env.atelier(&["jobs"], &[]).stdout.contains("\tlost")
+    });
+    let r = env.atelier(&["wait", &id], &[]);
+    assert_eq!(r.code, 9);
+    let r = env.atelier(&["jobs", "clean"], &[]);
+    assert!(
+        r.stdout.contains(&format!("lost-job\t{id}")),
+        "{}",
+        r.stdout
+    );
+    for pid in std::fs::read_to_string(&pids).unwrap().split_whitespace() {
+        let _ = Command::new("kill").args(["-9", pid]).status();
+    }
+}

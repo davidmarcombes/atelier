@@ -447,6 +447,7 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
                 source: profile.source.label().to_owned(),
                 hash: profile.hash.clone(),
             },
+            jobs: None,
         };
         write(
             project::PROJECT,

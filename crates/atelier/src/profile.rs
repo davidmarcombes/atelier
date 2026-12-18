@@ -254,6 +254,12 @@ pub fn mise_pins(text: &str) -> std::result::Result<BTreeMap<String, String>, St
 /// `$XDG_CONFIG_HOME/atelier/stacks`, else `~/.config/atelier/stacks`
 /// (`HOME`, or `USERPROFILE` on Windows), on every OS.
 pub fn user_dir() -> Option<PathBuf> {
+    config_dir().map(|c| c.join("stacks"))
+}
+
+/// `$XDG_CONFIG_HOME/atelier`, else `~/.config/atelier` (`HOME`, or
+/// `USERPROFILE` on Windows), on every OS.
+pub fn config_dir() -> Option<PathBuf> {
     let var = |v: &str| {
         std::env::var_os(v)
             .filter(|x| !x.is_empty())
@@ -264,7 +270,7 @@ pub fn user_dir() -> Option<PathBuf> {
             .or_else(|| var("USERPROFILE"))
             .map(|h| h.join(".config"))
     })?;
-    Some(config.join("atelier").join("stacks"))
+    Some(config.join("atelier"))
 }
 
 /// Every available profile: built-ins, then user profiles replacing

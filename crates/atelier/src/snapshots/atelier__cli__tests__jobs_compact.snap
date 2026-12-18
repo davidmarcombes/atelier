@@ -1,0 +1,19 @@
+---
+source: crates/atelier/src/cli.rs
+expression: lines
+---
+20261218-093002-k3f9	gates-failed	gating	4b825dc6	a1b2c3d	gates failed: test
+--- jobs
+20261218-093002-k3f9	a1b2c3d	claude-code@2.1.285/claude-code-default	sonnet	agent	372	running
+20261218-094510-77aa	a1b2c3d	claude-code@2.1.285/claude-code-default	sonnet	gating	372	lost
+--- status
+job	20261218-093000-k3f9	a1b2c3d	agent	372	running
+job	20261218-093001-k3f9	a1b2c3d	agent	372	running
+job	20261218-093002-k3f9	a1b2c3d	agent	372	running
+job	20261218-093003-k3f9	a1b2c3d	agent	372	running
+job	20261218-093004-k3f9	a1b2c3d	agent	372	running
+more-jobs	2
+result	20261218-080000-0001	a1b2c3d	gates-failed	gates failed: test
+warn	unsandboxed	job 0 runs an unsandboxed harness
+warn	unsandboxed	job 1 runs an unsandboxed harness
+warn	unsandboxed	job 2 runs an unsandboxed harness

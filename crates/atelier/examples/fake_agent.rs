@@ -1,0 +1,73 @@
+//! Test double for an agent CLI (crates/atelier/tests/jobs.rs). Not shipped.
+//!
+//! `fake_agent --version` prints `fake-agent 1.2.3 (test build)`.
+//! `fake_agent <job-id>` reads the prompt on stdin, then acts on
+//! `FAKE_AGENT_MODE`:
+//!
+//! - `edit` (default): write `fake.txt` in the working directory;
+//! - `nochange`: change nothing;
+//! - `fail`: print an error result and exit 1;
+//! - `sleep`: start a grandchild that sleeps too, write both pids to
+//!   `$FAKE_AGENT_PIDS`, then sleep `$FAKE_AGENT_SLEEP` seconds (default
+//!   300) before editing.
+//!
+//! It prints a result line in the `claude-code-json` shape on stdout.
+
+use std::io::Read as _;
+use std::time::Duration;
+
+const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":0.5,"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":1000,"output_tokens":50},"modelUsage":{"fake-model-1":{"costUSD":0.5}}}"#;
+const ERROR: &str = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}"#;
+
+fn sleep_secs() -> u64 {
+    std::env::var("FAKE_AGENT_SLEEP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--version") {
+        println!("fake-agent 1.2.3 (test build)");
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--grandchild") {
+        std::thread::sleep(Duration::from_secs(sleep_secs()));
+        return;
+    }
+    let job = args.first().cloned().unwrap_or_default();
+    let mut prompt = String::new();
+    let _ = std::io::stdin().read_to_string(&mut prompt);
+    eprintln!("fake agent: job {job}, prompt of {} bytes", prompt.len());
+    let mode = std::env::var("FAKE_AGENT_MODE").unwrap_or_else(|_| "edit".into());
+    match mode.as_str() {
+        "nochange" => {}
+        "fail" => {
+            println!("{ERROR}");
+            std::process::exit(1);
+        }
+        "sleep" => {
+            let exe = std::env::current_exe().expect("current exe");
+            // Left running on purpose: the tests check that atelier kills it.
+            #[allow(clippy::zombie_processes)]
+            let grandchild = std::process::Command::new(exe)
+                .arg("--grandchild")
+                .spawn()
+                .expect("spawn grandchild");
+            if let Ok(path) = std::env::var("FAKE_AGENT_PIDS") {
+                let _ = std::fs::write(
+                    path,
+                    format!("{} {}\n", std::process::id(), grandchild.id()),
+                );
+            }
+            std::thread::sleep(Duration::from_secs(sleep_secs()));
+            std::fs::write("fake.txt", format!("slept, then edited by job {job}\n"))
+                .expect("write");
+        }
+        _ => {
+            std::fs::write("fake.txt", format!("edited by job {job}\n")).expect("write fake.txt");
+        }
+    }
+    println!("{RESULT}");
+}

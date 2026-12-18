@@ -544,23 +544,8 @@ fn change_human(issue: &Issue, verb: &str, labels: &[String]) -> String {
 
 fn set_doing(gb: &GitBug, query: &str, doing: bool) -> Result<Output> {
     let g = load(gb)?;
-    let issue = g.resolve(query)?;
-    if doing && !issue.is_open() {
-        return Err(Error::Invalid(format!("{} is closed", issue.short())));
-    }
-    let label = vec![DOING.to_owned()];
-    let changed = issue.doing != doing;
-    let updated = match (changed, doing) {
-        (false, _) => issue.clone(),
-        (true, true) => {
-            gb.add_labels(&issue.id, &label)?;
-            issue.with_changes(&label, &[])
-        }
-        (true, false) => {
-            gb.remove_labels(&issue.id, &label)?;
-            issue.with_changes(&[], &label)
-        }
-    };
+    let (updated, changed) = Issues::from_git_bug(gb.clone()).set_doing(&g, query, doing)?;
+    let issue = &updated;
     let human = match (changed, doing) {
         (false, true) => format!("{}: already in progress", issue.short()),
         (false, false) => format!("{}: not in progress", issue.short()),

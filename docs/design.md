@@ -25,6 +25,10 @@ builds on. Details: `architecture.md`, the specs, and `decisions/` (ADRs).
   [0026]; stack profiles are data, not code [0030].
 - **Commands are argv, never shell strings.** Every process `atelier`
   starts goes through one module and is logged.
+- **The agent decides, deterministic tools act.** An agent only edits files
+  in its workspace; `atelier run` creates the workspace, records the
+  candidate, runs the gates and cleans up. Agent CLIs are data (harness
+  profiles), never names in code [0036].
 - **Measure by convention.** Harness, model, tokens and cost are well-known
   meta keys, not schema; `ledger stats` compares them against gates and
   decisions [0033, 0034].
@@ -51,7 +55,7 @@ builds on. Details: `architecture.md`, the specs, and `decisions/` (ADRs).
 | `crates/ledger` | `ledger` | candidate provenance: record, attest, promote, sync |
 | `crates/issues` | `issues` | relations, ready queue, labels on top of git-bug |
 | `crates/viewer` | `atelier-view` | local web UI over ledger and issues |
-| `crates/atelier` | `atelier` | project setup, health checks, one-command sync |
+| `crates/atelier` | `atelier` | project setup, health checks, one-command sync, agent jobs |
 | `crates/cliout` | — | output formats shared by the CLIs [0035] |
 
 ## Main Rust libraries
@@ -64,6 +68,7 @@ builds on. Details: `architecture.md`, the specs, and `decisions/` (ADRs).
 | `time`, `ulid` | UTC timestamps [0013], sortable ids |
 | `axum`, `tokio`, `maud`, `notify` + vendored htmx | the viewer [0026] |
 | `toml_edit`, `minijinja`, `include_dir` | atelier profiles, templates, comment-preserving merges [0030] |
+| `rustix`, `signal-hook` (unix only) | job process groups, signals, catching SIGTERM in detached jobs [0036] |
 | `proptest`, cargo-fuzz | property tests and fuzzing [0028] |
 | `insta` | snapshot tests of each CLI's compact output [0035] |
 

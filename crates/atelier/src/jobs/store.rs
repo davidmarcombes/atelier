@@ -1,0 +1,542 @@
+//! The runtime directory `<git-common-dir>/atelier/runtime/`
+//! (docs/runtime-spec.md): job directories, atomic JSON writes, the
+//! per-job lock that says "this job's process is alive", `events.jsonl`, and
+//! `state.json` rebuilt from the job directories under `state.lock`.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use time::OffsetDateTime;
+
+use super::spec::{self, Event, EventKind, Job, JobResult, Outcome, Shown, Stage, Status};
+use crate::exec::Runner;
+use crate::{Error, IoContext, Result};
+
+/// `events.jsonl` is rotated to `events.1.jsonl` past this size.
+const EVENTS_MAX: u64 = 10 * 1024 * 1024;
+/// A job whose process hasn't taken its lock yet (detach is starting it)
+/// counts as running for this long.
+const STARTING_GRACE: time::Duration = time::Duration::seconds(10);
+/// Finished jobs kept in `state.json`'s `recent`.
+const RECENT: usize = 10;
+
+/// The runtime directory of one repository.
+#[derive(Debug, Clone)]
+pub struct Runtime {
+    /// Repository root (the main workspace).
+    pub root: PathBuf,
+    /// `<git-common-dir>/atelier/runtime`.
+    pub dir: PathBuf,
+}
+
+/// Write `bytes` to `path` atomically: a temporary file in the same
+/// directory, fsynced, then renamed over `path`.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let nanos = OffsetDateTime::now_utc().nanosecond();
+    let tmp = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    // Windows refuses to replace a file another process is reading; retry.
+    let mut tries = 0;
+    loop {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// Read and parse a JSON file; `Ok(None)` if it doesn't exist.
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let mut tries = 0;
+    let text = loop {
+        match fs::read_to_string(path) {
+            Ok(t) => break t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // A writer renaming over it on Windows.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e).ctx(|| format!("reading {}", path.display())),
+        }
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| Error::Environment(format!("{}: {e}", path.display())))
+}
+
+fn to_json<T: Serialize>(v: &T) -> Vec<u8> {
+    let mut out = serde_json::to_vec_pretty(v).unwrap_or_default();
+    out.push(b'\n');
+    out
+}
+
+/// `state.json` (docs/runtime-spec.md).
+#[derive(Debug, Clone, Serialize)]
+pub struct State {
+    pub v: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated: OffsetDateTime,
+    /// Jobs whose process is alive.
+    pub running: usize,
+    /// Running and lost jobs, oldest first.
+    pub jobs: Vec<Summary>,
+    /// The last finished jobs, newest first.
+    pub recent: Vec<Summary>,
+}
+
+/// One job, as `jobs`, `status` and `state.json` show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Summary {
+    pub id: String,
+    /// Issue short id (or the id as given, before `prepare` resolved it).
+    pub issue: String,
+    pub title: Option<String>,
+    /// The `harness` key when known, else the profile name.
+    pub harness: String,
+    pub model: String,
+    pub stage: Stage,
+    /// `running`, `lost` or the outcome.
+    pub status: &'static str,
+    pub outcome: Option<Outcome>,
+    pub sandboxed: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created: OffsetDateTime,
+    /// Seconds since `created` (running) or until the last update.
+    pub elapsed_s: i64,
+    pub workspace: String,
+    pub pid: Option<u32>,
+}
+
+impl Runtime {
+    /// The runtime directory of the repository at `root` (not created).
+    pub fn open(root: &Path) -> Result<Runtime> {
+        let argv = crate::exec::argv(&["git", "rev-parse", "--git-common-dir"]);
+        let out = Runner::new()
+            .probe(root, &argv)
+            .ctx(|| "running git rev-parse --git-common-dir".to_owned())?;
+        if !out.success() {
+            return Err(Error::NotARepo {
+                path: root.display().to_string(),
+            });
+        }
+        let common = PathBuf::from(out.stdout.trim());
+        let common = if common.is_absolute() {
+            common
+        } else {
+            root.join(common)
+        };
+        Ok(Runtime {
+            root: root.to_path_buf(),
+            dir: common.join("atelier").join("runtime"),
+        })
+    }
+
+    pub fn jobs_dir(&self) -> PathBuf {
+        self.dir.join("jobs")
+    }
+
+    pub fn job_dir(&self, id: &str) -> PathBuf {
+        self.jobs_dir().join(id)
+    }
+
+    /// A file in the job's directory: `job.json`, `prompt.md`, `out.log`,
+    /// `result.json`, `gates.json`, `exec.log`, `lock`.
+    pub fn file(&self, id: &str, name: &str) -> PathBuf {
+        self.job_dir(id).join(name)
+    }
+
+    /// Create the job's directory with a fresh id and write `job.json`.
+    /// `make` builds the job for the id it is given.
+    pub fn create(&self, make: impl Fn(&str) -> Job) -> Result<Job> {
+        let jobs = self.jobs_dir();
+        fs::create_dir_all(&jobs).ctx(|| format!("creating {}", jobs.display()))?;
+        for salt in 0..1000 {
+            let id = spec::new_id(OffsetDateTime::now_utc(), salt);
+            match fs::create_dir(self.job_dir(&id)) {
+                Ok(()) => {
+                    File::create(self.file(&id, "lock"))
+                        .ctx(|| format!("creating the lock of job {id}"))?;
+                    let job = make(&id);
+                    self.save_job(&job)?;
+                    return Ok(job);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(e).ctx(|| format!("creating {}", self.job_dir(&id).display()));
+                }
+            }
+        }
+        Err(Error::Environment("could not find a free job id".into()))
+    }
+
+    pub fn save_job(&self, job: &Job) -> Result<()> {
+        let path = self.file(&job.id, "job.json");
+        write_atomic(&path, &to_json(job)).ctx(|| format!("writing {}", path.display()))
+    }
+
+    pub fn load_job(&self, id: &str) -> Result<Job> {
+        read_json(&self.file(id, "job.json"))?
+            .ok_or_else(|| Error::UnknownJob(format!("no job `{id}`")))
+    }
+
+    pub fn save_result(&self, r: &JobResult) -> Result<()> {
+        let path = self.file(&r.job, "result.json");
+        write_atomic(&path, &to_json(r)).ctx(|| format!("writing {}", path.display()))
+    }
+
+    pub fn load_result(&self, id: &str) -> Result<Option<JobResult>> {
+        read_json(&self.file(id, "result.json"))
+    }
+
+    /// Every job id, oldest first (ids sort by creation time).
+    pub fn ids(&self) -> Result<Vec<String>> {
+        let dir = self.jobs_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).ctx(|| format!("reading {}", dir.display())),
+        };
+        let mut ids: Vec<String> = entries
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.path().join("job.json").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| spec::valid_id(n))
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Every readable job, oldest first.
+    pub fn jobs(&self) -> Result<Vec<Job>> {
+        Ok(self
+            .ids()?
+            .iter()
+            .filter_map(|id| self.load_job(id).ok())
+            .collect())
+    }
+
+    /// The job `query` names: a full id, or a prefix or suffix of exactly one.
+    pub fn resolve(&self, query: &str) -> Result<String> {
+        let ids = self.ids()?;
+        if ids.iter().any(|i| i == query) {
+            return Ok(query.to_owned());
+        }
+        let hits: Vec<&String> = ids
+            .iter()
+            .filter(|i| !query.is_empty() && (i.starts_with(query) || i.ends_with(query)))
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(Error::UnknownJob(format!("no job matches `{query}`"))),
+            many => Err(Error::UnknownJob(format!(
+                "`{query}` matches {} jobs: {}",
+                many.len(),
+                many.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// Take the job's lock for as long as the returned file lives. `None`
+    /// when another process holds it.
+    pub fn lock(&self, id: &str) -> Result<Option<File>> {
+        let path = self.file(id, "lock");
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .ctx(|| format!("opening {}", path.display()))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(f)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e).ctx(|| format!("locking {}", path.display())),
+        }
+    }
+
+    /// Whether some process holds the job's lock, i.e. is running it.
+    pub fn held(&self, id: &str) -> bool {
+        matches!(self.lock(id), Ok(None))
+    }
+
+    /// Running, lost or finished.
+    pub fn shown(&self, job: &Job) -> Shown {
+        if job.status == Status::Finished {
+            return Shown::Finished(job.outcome.unwrap_or(Outcome::Failed));
+        }
+        let starting =
+            job.pid.is_none() && OffsetDateTime::now_utc() - job.created < STARTING_GRACE;
+        if starting || self.held(&job.id) {
+            Shown::Running
+        } else {
+            Shown::Lost
+        }
+    }
+
+    pub fn summary(&self, job: &Job) -> Summary {
+        let shown = self.shown(job);
+        let end = match shown {
+            Shown::Running | Shown::Lost => OffsetDateTime::now_utc(),
+            Shown::Finished(_) => job.updated,
+        };
+        Summary {
+            id: job.id.clone(),
+            issue: job
+                .issue
+                .as_ref()
+                .map_or_else(|| job.spec.issue.clone(), |i| i.short.clone()),
+            title: job.issue.as_ref().map(|i| i.title.clone()),
+            harness: job
+                .harness
+                .key
+                .clone()
+                .unwrap_or_else(|| job.harness.name.clone()),
+            model: job.model.clone(),
+            stage: job.stage,
+            status: shown.label(),
+            outcome: job.outcome,
+            sandboxed: job.harness.sandboxed,
+            created: job.created,
+            elapsed_s: (end - job.created).whole_seconds().max(0),
+            workspace: job.workspace.clone(),
+            pid: job.pid,
+        }
+    }
+
+    fn state_lock(&self) -> Result<File> {
+        fs::create_dir_all(&self.dir).ctx(|| format!("creating {}", self.dir.display()))?;
+        let path = self.dir.join("state.lock");
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .ctx(|| format!("opening {}", path.display()))?;
+        f.lock().ctx(|| format!("locking {}", path.display()))?;
+        Ok(f)
+    }
+
+    /// Append one event to `events.jsonl` (whole lines, under `state.lock`),
+    /// rotating it past 10 MiB.
+    pub fn event(&self, kind: EventKind) -> Result<()> {
+        let _lock = self.state_lock()?;
+        let path = self.dir.join("events.jsonl");
+        if fs::metadata(&path).is_ok_and(|m| m.len() > EVENTS_MAX) {
+            let _ = fs::rename(&path, self.dir.join("events.1.jsonl"));
+        }
+        let mut line = serde_json::to_string(&Event {
+            v: spec::V,
+            at: OffsetDateTime::now_utc()
+                .replace_nanosecond(0)
+                .unwrap_or_else(|_| OffsetDateTime::now_utc()),
+            kind,
+        })
+        .unwrap_or_default();
+        line.push('\n');
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .ctx(|| format!("appending to {}", path.display()))
+    }
+
+    /// The snapshot `state.json` holds, computed from the job directories.
+    pub fn state(&self) -> Result<State> {
+        let mut jobs = Vec::new();
+        let mut recent = Vec::new();
+        for job in self.jobs()? {
+            let s = self.summary(&job);
+            if job.status == Status::Finished {
+                recent.push(s);
+            } else {
+                jobs.push(s);
+            }
+        }
+        recent.sort_by(|a, b| b.id.cmp(&a.id));
+        recent.truncate(RECENT);
+        Ok(State {
+            v: spec::V,
+            updated: OffsetDateTime::now_utc(),
+            running: jobs.iter().filter(|j| j.status == "running").count(),
+            jobs,
+            recent,
+        })
+    }
+
+    /// Rebuild `state.json` from the job directories, under `state.lock`.
+    pub fn rebuild_state(&self) -> Result<()> {
+        let _lock = self.state_lock()?;
+        let state = self.state()?;
+        let path = self.dir.join("state.json");
+        write_atomic(&path, &to_json(&state)).ctx(|| format!("writing {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::jobs::spec::{HarnessInfo, JobSpec};
+
+    fn runtime(name: &str) -> Runtime {
+        let dir = std::env::temp_dir().join(format!("atelier-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Runtime {
+            root: dir.clone(),
+            dir,
+        }
+    }
+
+    pub(crate) fn job(id: &str, issue: &str) -> Job {
+        let now = OffsetDateTime::now_utc();
+        Job {
+            v: spec::V,
+            id: id.to_owned(),
+            spec: JobSpec {
+                issue: issue.to_owned(),
+                harness: "fake".into(),
+                model: None,
+                base: None,
+                prompt_file: None,
+                policy: None,
+                keep_workspace: false,
+                detach: false,
+            },
+            issue: None,
+            harness: HarnessInfo {
+                name: "fake".into(),
+                source: "project".into(),
+                key: None,
+                sandboxed: false,
+            },
+            model: "m-1".into(),
+            base: None,
+            workspace: format!("/w/{id}"),
+            pid: Some(1),
+            agent_pid: None,
+            created: now,
+            updated: now,
+            status: Status::Running,
+            stage: Stage::Prepare,
+            stages: Vec::new(),
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn jobs_resolve_lock_and_show_lost() {
+        let rt = runtime("resolve");
+        let a = rt.create(|id| job(id, "abc")).unwrap();
+        let b = rt.create(|id| job(id, "def")).unwrap();
+        assert_ne!(a.id, b.id);
+        // Same-second ids sort by their random suffix, not by creation.
+        let mut both = [a.id.clone(), b.id.clone()];
+        both.sort();
+        assert_eq!(rt.ids().unwrap(), both);
+        assert_eq!(rt.resolve(&a.id).unwrap(), a.id);
+        assert_eq!(rt.resolve(&a.id[16..]).unwrap(), a.id, "suffix");
+        assert!(rt.resolve("2").is_err(), "ambiguous prefix");
+        assert_eq!(
+            rt.resolve("nope").err().map(|e| e.kind()),
+            Some("unknown-job")
+        );
+
+        // Nobody holds the lock and the job has a pid: lost.
+        assert_eq!(rt.shown(&a), Shown::Lost);
+        let held = rt.lock(&a.id).unwrap().unwrap();
+        assert!(rt.lock(&a.id).unwrap().is_none(), "second lock fails");
+        assert_eq!(rt.shown(&a), Shown::Running);
+        drop(held);
+        assert_eq!(rt.shown(&a), Shown::Lost);
+        // A detached job before its process started is not lost yet.
+        let mut starting = a.clone();
+        starting.pid = None;
+        assert_eq!(rt.shown(&starting), Shown::Running);
+        let mut done = a;
+        done.status = Status::Finished;
+        done.outcome = Some(Outcome::NoChange);
+        assert_eq!(rt.shown(&done), Shown::Finished(Outcome::NoChange));
+        fs::remove_dir_all(&rt.dir).unwrap();
+    }
+
+    #[test]
+    fn state_survives_concurrent_writers() {
+        let rt = runtime("concurrent");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let rt = rt.clone();
+                std::thread::spawn(move || {
+                    for i in 0..5 {
+                        let mut j = rt.create(|id| job(id, &format!("i{t}-{i}"))).unwrap();
+                        rt.event(EventKind::JobStage {
+                            job: j.id.clone(),
+                            stage: Stage::Agent,
+                        })
+                        .unwrap();
+                        if i % 2 == 0 {
+                            j.status = Status::Finished;
+                            j.outcome = Some(Outcome::GatesPassed);
+                            rt.save_job(&j).unwrap();
+                        }
+                        rt.rebuild_state().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        rt.rebuild_state().unwrap();
+        let text = fs::read_to_string(rt.dir.join("state.json")).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(state["v"], 1);
+        assert_eq!(
+            state["jobs"].as_array().unwrap().len(),
+            8 * 2,
+            "unfinished jobs"
+        );
+        assert_eq!(state["recent"].as_array().unwrap().len(), RECENT);
+        assert_eq!(state["running"], 0, "nobody holds a lock");
+        let events = fs::read_to_string(rt.dir.join("events.jsonl")).unwrap();
+        assert_eq!(events.lines().count(), 8 * 5);
+        for line in events.lines() {
+            let e: Event = serde_json::from_str(line).unwrap();
+            assert_eq!(e.v, 1);
+        }
+        let leftovers = fs::read_dir(&rt.dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(leftovers, 0, "no temporary files left");
+        fs::remove_dir_all(&rt.dir).unwrap();
+    }
+}

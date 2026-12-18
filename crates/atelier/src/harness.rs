@@ -1,0 +1,560 @@
+//! Harness profiles (docs/harness-spec.md): how to run one agent CLI, as
+//! data. Built-ins in `templates/harnesses/`, then the project's
+//! `.atelier/harnesses/`, then the user's `$XDG_CONFIG_HOME/atelier/harnesses/`;
+//! a later profile replaces an earlier one of the same name.
+//!
+//! No agent CLI is named in code: everything about one lives in its profile
+//! and, for its usage report, in [`crate::usage`].
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::exec::Runner;
+use crate::templates::BUILTIN;
+use crate::{Error, IoContext, Result, usage};
+
+/// Placeholders allowed in `argv`, `stdin`, `cwd`, `env` values and
+/// `sandbox.wrap`.
+pub const PLACEHOLDERS: [&str; 4] = ["prompt_file", "workspace", "model", "job_id"];
+
+/// Directory of project profiles, relative to the repository root.
+pub const PROJECT_DIR: &str = ".atelier/harnesses";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarnessFile {
+    name: String,
+    agent: String,
+    version_cmd: Vec<String>,
+    argv: Vec<String>,
+    #[serde(default)]
+    stdin: Option<String>,
+    #[serde(default = "default_cwd")]
+    cwd: String,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    env_remove: Vec<String>,
+    timeout_s: u64,
+    default_model: String,
+    usage: String,
+    sandbox: SandboxFile,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SandboxFile {
+    wrap: Vec<String>,
+}
+
+fn default_cwd() -> String {
+    "{workspace}".to_owned()
+}
+
+/// Where a profile came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase", tag = "kind", content = "path")]
+pub enum Source {
+    Builtin,
+    Project(PathBuf),
+    User(PathBuf),
+}
+
+impl Source {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Source::Builtin => "builtin",
+            Source::Project(_) => "project",
+            Source::User(_) => "user",
+        }
+    }
+}
+
+/// A validated harness profile.
+#[derive(Debug, Clone)]
+pub struct Harness {
+    pub name: String,
+    pub agent: String,
+    pub version_cmd: Vec<String>,
+    pub argv: Vec<String>,
+    pub stdin: Option<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+    pub env_remove: Vec<String>,
+    pub timeout_s: u64,
+    pub default_model: String,
+    pub usage: String,
+    /// `sandbox.wrap`: argv prefix; empty means not sandboxed.
+    pub wrap: Vec<String>,
+    pub source: Source,
+}
+
+/// Values for the placeholders.
+#[derive(Debug, Clone)]
+pub struct Vars {
+    pub prompt_file: String,
+    pub workspace: String,
+    pub model: String,
+    pub job_id: String,
+}
+
+impl Vars {
+    fn get(&self, name: &str) -> Option<&str> {
+        match name {
+            "prompt_file" => Some(&self.prompt_file),
+            "workspace" => Some(&self.workspace),
+            "model" => Some(&self.model),
+            "job_id" => Some(&self.job_id),
+            _ => None,
+        }
+    }
+}
+
+/// What to spawn for one run: everything substituted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// `sandbox.wrap` followed by `argv`.
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+    pub stdin: Option<PathBuf>,
+}
+
+/// Replace `{name}` placeholders in one string. `{{` and `}}` are literal
+/// braces. With `vars` `None`, only checks that every placeholder is known.
+pub fn substitute(s: &str, vars: Option<&Vars>) -> std::result::Result<String, String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            '{' => {
+                let mut name = String::new();
+                loop {
+                    match chars.next() {
+                        Some('}') => break,
+                        Some(c) => name.push(c),
+                        None => return Err(format!("unclosed `{{` in `{s}`")),
+                    }
+                }
+                if !PLACEHOLDERS.contains(&name.as_str()) {
+                    return Err(format!(
+                        "unknown placeholder `{{{name}}}` in `{s}` (known: {})",
+                        PLACEHOLDERS.join(", ")
+                    ));
+                }
+                if let Some(v) = vars.and_then(|v| v.get(&name)) {
+                    out.push_str(v);
+                }
+            }
+            '}' => return Err(format!("lone `}}` in `{s}` (write `}}}}`)")),
+            c => out.push(c),
+        }
+    }
+    Ok(out)
+}
+
+fn is_name(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
+}
+
+fn is_env_pattern(s: &str) -> bool {
+    let name = s.strip_suffix('*').unwrap_or(s);
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Parse and validate one profile; `stem` is its file name without `.toml`.
+pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
+    let bad = |message: String| Error::InvalidHarness {
+        name: stem.to_owned(),
+        message,
+    };
+    let f: HarnessFile = toml_edit::de::from_str(text).map_err(|e| bad(e.to_string()))?;
+    if f.name != stem {
+        return Err(bad(format!(
+            "`name = \"{}\"` must match the file name `{stem}.toml`",
+            f.name
+        )));
+    }
+    if !is_name(&f.name) {
+        return Err(bad(
+            "name: use lower-case letters, digits, `-`, `_` and `.`".into(),
+        ));
+    }
+    if !is_name(&f.agent) {
+        return Err(bad(
+            "agent: use lower-case letters, digits, `-`, `_` and `.` (it becomes \
+             the `<agent>` part of the `harness` meta key)"
+                .into(),
+        ));
+    }
+    if f.version_cmd.first().is_none_or(String::is_empty) {
+        return Err(bad("version_cmd must name a program".into()));
+    }
+    if f.argv.first().is_none_or(String::is_empty) {
+        return Err(bad("argv must name a program".into()));
+    }
+    if f.timeout_s == 0 {
+        return Err(bad("timeout_s must be > 0".into()));
+    }
+    if f.default_model.trim().is_empty() {
+        return Err(bad("default_model must not be empty".into()));
+    }
+    if !usage::PARSERS.contains(&f.usage.as_str()) {
+        return Err(bad(format!(
+            "usage `{}` is not a parser (known: {})",
+            f.usage,
+            usage::PARSERS.join(", ")
+        )));
+    }
+    for v in &f.version_cmd {
+        if v.contains(['{', '}']) {
+            return Err(bad(format!("version_cmd takes no placeholders: `{v}`")));
+        }
+    }
+    let templated = f
+        .argv
+        .iter()
+        .chain(&f.sandbox.wrap)
+        .chain(f.stdin.iter())
+        .chain(std::iter::once(&f.cwd))
+        .chain(f.env.values());
+    for s in templated {
+        substitute(s, None).map_err(bad)?;
+    }
+    for k in f.env.keys() {
+        if k.is_empty() || k.contains('=') {
+            return Err(bad(format!("env: invalid variable name `{k}`")));
+        }
+    }
+    for p in &f.env_remove {
+        if !is_env_pattern(p) {
+            return Err(bad(format!(
+                "env_remove: `{p}` is not a variable name (a trailing `*` matches a prefix)"
+            )));
+        }
+    }
+    Ok(Harness {
+        name: f.name,
+        agent: f.agent,
+        version_cmd: f.version_cmd,
+        argv: f.argv,
+        stdin: f.stdin,
+        cwd: f.cwd,
+        env: f.env,
+        env_remove: f.env_remove,
+        timeout_s: f.timeout_s,
+        default_model: f.default_model,
+        usage: f.usage,
+        wrap: f.sandbox.wrap,
+        source,
+    })
+}
+
+impl Harness {
+    /// `false` when `sandbox.wrap` is empty.
+    pub fn sandboxed(&self) -> bool {
+        !self.wrap.is_empty()
+    }
+
+    /// The `harness` meta key: `<agent>@<version>/<name>`.
+    pub fn key(&self, version: &str) -> String {
+        format!("{}@{version}/{}", self.agent, self.name)
+    }
+
+    /// Run `version_cmd` in `dir` and extract the version: the first run of
+    /// digits and dots containing a dot, in stdout then stderr
+    /// (`2.1.285 (Claude Code)` → `2.1.285`).
+    pub fn version(&self, runner: &Runner, dir: &Path) -> std::result::Result<String, String> {
+        let shown = crate::exec::display(&self.version_cmd);
+        let out = runner
+            .probe(dir, &self.version_cmd)
+            .map_err(|e| format!("`{shown}` could not start: {e}"))?;
+        if !out.success() {
+            return Err(format!(
+                "`{shown}` failed ({}): {}",
+                out.code
+                    .map_or_else(|| "signal".to_owned(), |c| format!("exit {c}")),
+                out.text().trim()
+            ));
+        }
+        crate::tools::extract_version(&out.stdout)
+            .or_else(|| crate::tools::extract_version(&out.stderr))
+            .ok_or_else(|| format!("`{shown}` printed no version: {}", out.text().trim()))
+    }
+
+    /// Everything substituted for one run.
+    pub fn invocation(&self, vars: &Vars) -> std::result::Result<Invocation, String> {
+        let all = |v: &[String]| -> std::result::Result<Vec<String>, String> {
+            v.iter().map(|s| substitute(s, Some(vars))).collect()
+        };
+        let mut argv = all(&self.wrap)?;
+        argv.extend(all(&self.argv)?);
+        let env = self
+            .env
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), substitute(v, Some(vars))?)))
+            .collect::<std::result::Result<Vec<_>, String>>()?;
+        Ok(Invocation {
+            argv,
+            cwd: PathBuf::from(substitute(&self.cwd, Some(vars))?),
+            env,
+            env_remove: self.env_remove.clone(),
+            stdin: self
+                .stdin
+                .as_deref()
+                .map(|s| substitute(s, Some(vars)).map(PathBuf::from))
+                .transpose()?,
+        })
+    }
+}
+
+/// Whether `env_remove` pattern `pattern` matches variable `name`.
+pub fn env_matches(pattern: &str, name: &str) -> bool {
+    pattern
+        .strip_suffix('*')
+        .map_or_else(|| name == pattern, |prefix| name.starts_with(prefix))
+}
+
+/// Every available profile, by name.
+#[derive(Debug, Clone, Default)]
+pub struct Harnesses {
+    map: BTreeMap<String, Harness>,
+}
+
+/// `$XDG_CONFIG_HOME/atelier/harnesses` (see [`crate::profile::config_dir`]).
+pub fn user_dir() -> Option<PathBuf> {
+    crate::profile::config_dir().map(|c| c.join("harnesses"))
+}
+
+impl Harnesses {
+    /// Built-ins, then `<root>/.atelier/harnesses/`, then `user`.
+    pub fn load(root: Option<&Path>, user: Option<&Path>) -> Result<Harnesses> {
+        let mut map = BTreeMap::new();
+        if let Some(dir) = BUILTIN.get_dir("harnesses") {
+            for f in dir.files() {
+                let Some(stem) = toml_stem(f.path()) else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(f.contents());
+                map.insert(stem.clone(), parse(&stem, &text, Source::Builtin)?);
+            }
+        }
+        if let Some(root) = root {
+            load_dir(&root.join(PROJECT_DIR), Source::Project, &mut map)?;
+        }
+        if let Some(user) = user {
+            load_dir(user, Source::User, &mut map)?;
+        }
+        Ok(Harnesses { map })
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.map.keys().cloned().collect()
+    }
+
+    pub fn get(&self, name: &str) -> Result<&Harness> {
+        self.map.get(name).ok_or_else(|| Error::UnknownHarness {
+            name: name.to_owned(),
+            available: self.names(),
+        })
+    }
+}
+
+fn toml_stem(p: &Path) -> Option<String> {
+    (p.extension()? == "toml").then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()))?
+}
+
+fn load_dir(
+    dir: &Path,
+    source: fn(PathBuf) -> Source,
+    map: &mut BTreeMap<String, Harness>,
+) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .ctx(|| format!("reading {}", dir.display()))?
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && toml_stem(p).is_some())
+        .collect();
+    files.sort();
+    for path in files {
+        let Some(stem) = toml_stem(&path) else {
+            continue;
+        };
+        let text = fs::read_to_string(&path).ctx(|| format!("reading {}", path.display()))?;
+        map.insert(stem.clone(), parse(&stem, &text, source(path))?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+name = "fake"
+agent = "fake-agent"
+version_cmd = ["fake", "--version"]
+argv = ["fake", "--model", "{model}", "--job={job_id}"]
+stdin = "{prompt_file}"
+timeout_s = 60
+default_model = "m-1"
+usage = "none"
+sandbox = { wrap = [] }
+"#;
+
+    fn vars() -> Vars {
+        Vars {
+            prompt_file: "/run/jobs/j 1/prompt \"x\".md".into(),
+            workspace: "/w/it's here".into(),
+            model: "big model".into(),
+            job_id: "j-1".into(),
+        }
+    }
+
+    #[test]
+    fn builtins_are_valid() {
+        let h = Harnesses::load(None, None).unwrap();
+        assert!(!h.names().is_empty());
+        for name in h.names() {
+            let p = h.get(&name).unwrap();
+            assert_eq!(p.source, Source::Builtin);
+            assert!(p.key("1.2.3").ends_with(&format!("@1.2.3/{name}")));
+        }
+    }
+
+    #[test]
+    fn validation_is_strict() {
+        let ok = parse("fake", MINIMAL, Source::Builtin).unwrap();
+        assert!(!ok.sandboxed());
+        assert_eq!(ok.cwd, "{workspace}");
+        assert_eq!(ok.key("2.3.1"), "fake-agent@2.3.1/fake");
+        let bad = |from: &str, to: &str| {
+            let text = MINIMAL.replace(from, to);
+            assert_ne!(text, MINIMAL, "{from}");
+            parse("fake", &text, Source::Builtin)
+                .err()
+                .map_or_else(|| panic!("accepted {to}"), |e| e.to_string())
+        };
+        assert!(bad("name = \"fake\"", "name = \"other\"").contains("file name"));
+        assert!(bad("agent = \"fake-agent\"", "agent = \"a/b\"").contains("agent"));
+        assert!(bad("{model}", "{modle}").contains("unknown placeholder"));
+        assert!(bad("--job={job_id}", "--job={job_id").contains("unclosed"));
+        assert!(bad("timeout_s = 60", "timeout_s = 0").contains("timeout_s"));
+        assert!(bad("usage = \"none\"", "usage = \"gpt\"").contains("not a parser"));
+        assert!(bad("sandbox = { wrap = [] }", "").contains("sandbox"));
+        assert!(bad("usage = \"none\"", "usage = \"none\"\ncolour = 1").contains("colour"));
+        assert!(
+            bad("[\"fake\", \"--version\"]", "[\"fake\", \"{model}\"]").contains("version_cmd")
+        );
+        assert!(
+            bad("sandbox = {", "env_remove = [\"BAD-NAME\"]\nsandbox = {").contains("env_remove")
+        );
+    }
+
+    #[test]
+    fn substitution_is_per_element_and_literal() {
+        let h = parse(
+            "fake",
+            &MINIMAL.replace(
+                "sandbox = { wrap = [] }",
+                "env = { JOB = \"{job_id}\", LIT = \"{{x}}\" }\n\
+                 env_remove = [\"CLAUDE*\", \"HOME\"]\n\
+                 sandbox = { wrap = [\"bwrap\", \"--bind\", \"{workspace}\", \"{workspace}\", \"--\"] }",
+            ),
+            Source::Builtin,
+        )
+        .unwrap();
+        let inv = h.invocation(&vars()).unwrap();
+        assert_eq!(
+            inv.argv,
+            [
+                "bwrap",
+                "--bind",
+                "/w/it's here",
+                "/w/it's here",
+                "--",
+                "fake",
+                "--model",
+                "big model",
+                "--job=j-1"
+            ]
+        );
+        assert_eq!(inv.cwd, PathBuf::from("/w/it's here"));
+        assert_eq!(
+            inv.stdin,
+            Some(PathBuf::from("/run/jobs/j 1/prompt \"x\".md"))
+        );
+        assert_eq!(
+            inv.env,
+            [
+                ("JOB".to_owned(), "j-1".to_owned()),
+                ("LIT".to_owned(), "{x}".to_owned())
+            ]
+        );
+        assert!(env_matches("CLAUDE*", "CLAUDE_CODE_SESSION_ID"));
+        assert!(env_matches("CLAUDE*", "CLAUDE"));
+        assert!(!env_matches("HOME", "HOMEPATH"));
+        assert_eq!(substitute("a}}b{{c", None).unwrap(), "a}b{c");
+        assert!(substitute("a}b", None).is_err());
+    }
+
+    #[test]
+    fn later_sources_override_earlier_ones() {
+        let base = std::env::temp_dir().join(format!("atelier-harness-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let project = base.join("repo");
+        let user = base.join("user");
+        fs::create_dir_all(project.join(PROJECT_DIR)).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        let builtin = Harnesses::load(None, None).unwrap().names()[0].clone();
+        let profile = |model: &str| {
+            MINIMAL
+                .replace("name = \"fake\"", &format!("name = \"{builtin}\""))
+                .replace("m-1", model)
+        };
+        fs::write(
+            project.join(PROJECT_DIR).join(format!("{builtin}.toml")),
+            profile("project"),
+        )
+        .unwrap();
+        fs::write(project.join(PROJECT_DIR).join("fake.toml"), MINIMAL).unwrap();
+        fs::write(project.join(PROJECT_DIR).join("notes.txt"), "ignored").unwrap();
+        let h = Harnesses::load(Some(&project), Some(&user)).unwrap();
+        assert_eq!(h.get(&builtin).unwrap().default_model, "project");
+        assert_eq!(h.get(&builtin).unwrap().source.label(), "project");
+        fs::write(user.join(format!("{builtin}.toml")), profile("user")).unwrap();
+        let h = Harnesses::load(Some(&project), Some(&user)).unwrap();
+        assert_eq!(h.get(&builtin).unwrap().default_model, "user");
+        assert_eq!(h.get("fake").unwrap().source.label(), "project");
+        assert_eq!(
+            h.get("nope").err().map(|e| e.kind()),
+            Some("unknown-harness")
+        );
+        fs::write(user.join("broken.toml"), "name = 1").unwrap();
+        assert_eq!(
+            Harnesses::load(Some(&project), Some(&user))
+                .err()
+                .map(|e| e.kind()),
+            Some("invalid-harness")
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+}

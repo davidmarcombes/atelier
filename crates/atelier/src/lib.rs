@@ -1,5 +1,6 @@
 //! `atelier`: project-level chores for workshop repositories (`init`,
-//! `doctor`, `sync`). See `docs/atelier-spec.md`.
+//! `doctor`, `sync`) and agent jobs (`run`, `jobs`, `wait`, `logs`,
+//! `cancel`, `status`). See `docs/atelier-spec.md`.
 //!
 //! It mostly orchestrates other tools. Every process is spawned through
 //! [`exec`]; `ledger` and `issues` are called through their libraries.
@@ -7,13 +8,17 @@
 pub mod cli;
 pub mod doctor;
 pub mod exec;
+pub mod harness;
+pub mod jobs;
 pub mod merge;
 pub mod plan;
 pub mod profile;
 pub mod project;
+pub mod prompt;
 pub mod sync;
 pub mod templates;
 pub mod tools;
+pub mod usage;
 
 /// This binary's version, recorded in `.atelier/project.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -47,6 +52,23 @@ pub enum Error {
 
     #[error("invalid stack profile `{name}`: {message}")]
     InvalidProfile { name: String, message: String },
+
+    #[error("unknown harness `{name}` (available: {})", .available.join(", "))]
+    UnknownHarness {
+        name: String,
+        available: Vec<String>,
+    },
+
+    #[error("invalid harness profile `{name}`: {message}")]
+    InvalidHarness { name: String, message: String },
+
+    /// No job matches, or several do.
+    #[error("{0}")]
+    UnknownJob(String),
+
+    /// Not available on this platform.
+    #[error("{0}")]
+    Unsupported(String),
 
     #[error("`{command}` failed with {status}{}", tail(.stderr))]
     CommandFailed {
@@ -82,8 +104,16 @@ impl Error {
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::MissingTools(_) => 3,
-            Error::NotARepo { .. } | Error::Environment(_) | Error::Io { .. } => 4,
-            Error::UnknownStack { .. } | Error::Detect(_) | Error::InvalidProfile { .. } => 5,
+            Error::NotARepo { .. }
+            | Error::Environment(_)
+            | Error::Io { .. }
+            | Error::Unsupported(_) => 4,
+            Error::UnknownStack { .. }
+            | Error::Detect(_)
+            | Error::InvalidProfile { .. }
+            | Error::UnknownHarness { .. }
+            | Error::InvalidHarness { .. }
+            | Error::UnknownJob(_) => 5,
             Error::CommandFailed { .. } | Error::ToolFailed { .. } => 6,
         }
     }
@@ -97,6 +127,10 @@ impl Error {
             Error::UnknownStack { .. } => "unknown-stack",
             Error::Detect(_) => "detect",
             Error::InvalidProfile { .. } => "invalid-profile",
+            Error::UnknownHarness { .. } => "unknown-harness",
+            Error::InvalidHarness { .. } => "invalid-harness",
+            Error::UnknownJob(_) => "unknown-job",
+            Error::Unsupported(_) => "unsupported",
             Error::CommandFailed { .. } => "command-failed",
             Error::ToolFailed { .. } => "tool-failed",
             Error::Io { .. } => "io",
@@ -123,6 +157,14 @@ impl Error {
             Error::InvalidProfile { .. } => {
                 "fix the profile (docs/atelier-spec.md, \"Stack profiles\")".to_owned()
             }
+            Error::UnknownHarness { .. } => {
+                "pass --harness <name> or set [jobs] harness in .atelier/project.toml; \
+                 add profiles under .atelier/harnesses/"
+                    .to_owned()
+            }
+            Error::InvalidHarness { .. } => "fix the profile (docs/harness-spec.md)".to_owned(),
+            Error::UnknownJob(_) => "list jobs with `atelier jobs --all`".to_owned(),
+            Error::Unsupported(_) => "run it on Linux or macOS".to_owned(),
             Error::CommandFailed { .. } | Error::ToolFailed { .. } => {
                 "fix the cause shown above, then re-run; finished steps are skipped".to_owned()
             }

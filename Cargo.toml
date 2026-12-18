@@ -46,6 +46,11 @@ include_dir = "0.7.4"
 # Profile hash recorded in .atelier/project.toml (already in the tree via gix).
 sha2 = "0.11"
 
+# atelier jobs (ADR 0036), unix only: signal process groups, catch SIGTERM.
+# Both already in Cargo.lock through gix; no new supply-chain risk.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+signal-hook = { version = "0.4", default-features = false }
+
 # Test-only: snapshot tests of each CLI's compact output (docs/cli-conventions.md).
 insta = { version = "1.43", default-features = false }
 # Test-only: property-based tests of the invariants in agents/verification.md

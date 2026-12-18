@@ -21,6 +21,22 @@ pub struct ProjectToml {
     /// Date of the first `atelier init` (UTC, `YYYY-MM-DD`).
     pub initialized: String,
     pub profile: ProfileRef,
+    /// Defaults for `atelier run`; optional, written by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<JobsConfig>,
+}
+
+/// `[jobs]` in `.atelier/project.toml` (docs/atelier-spec.md, "Jobs").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobsConfig {
+    /// Harness profile when `--harness` isn't given.
+    pub harness: Option<String>,
+    /// Revision new workspaces start from (default `main`).
+    pub base: Option<String>,
+    /// Workspace path, relative to the repository root; placeholders
+    /// `{repo}` (the root's directory name) and `{job_id}`.
+    pub workspaces: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,8 +129,19 @@ mod tests {
                 source: "builtin".into(),
                 hash: "sha256:00".into(),
             },
+            jobs: None,
         };
         assert_eq!(ProjectToml::parse(&p.to_toml()).unwrap(), p);
+        let with_jobs = ProjectToml::parse(&format!(
+            "{}\n[jobs]\nharness = \"fake\"\nbase = \"trunk\"\n",
+            p.to_toml()
+        ))
+        .unwrap();
+        let jobs = with_jobs.jobs.unwrap();
+        assert_eq!(jobs.harness.as_deref(), Some("fake"));
+        assert_eq!(jobs.base.as_deref(), Some("trunk"));
+        assert!(jobs.workspaces.is_none());
+        assert!(ProjectToml::parse(&format!("{}\n[jobs]\nbogus = 1\n", p.to_toml())).is_err());
         let extra = format!(
             "{}colour = 1\n",
             p.to_toml()

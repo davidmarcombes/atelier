@@ -163,6 +163,42 @@ impl Issues {
         Ok(issue.relabel(labels))
     }
 
+    /// `issues start` (`doing`) / `issues stop`: add or remove `state:doing`
+    /// on the issue `query` resolves to in `graph`. Returns the issue as it
+    /// is now and whether anything changed. Starting a closed issue is
+    /// [`Error::Invalid`]; both directions are idempotent.
+    pub fn set_doing(&self, graph: &Graph, query: &str, doing: bool) -> Result<(Issue, bool)> {
+        let issue = graph.resolve(query)?;
+        if doing && !issue.is_open() {
+            return Err(Error::Invalid(format!("{} is closed", issue.short())));
+        }
+        let label = vec![model::DOING.to_owned()];
+        if issue.doing == doing {
+            return Ok((issue.clone(), false));
+        }
+        let changed = if doing {
+            self.gb.add_labels(&issue.id, &label)
+        } else {
+            self.gb.remove_labels(&issue.id, &label)
+        };
+        let (added, removed): (&[String], &[String]) =
+            if doing { (&label, &[]) } else { (&[], &label) };
+        match changed {
+            Ok(()) => Ok((issue.with_changes(added, removed), true)),
+            // Another process got there first (two jobs on one issue): git-bug
+            // refuses a label change that changes nothing. Fine if the label
+            // is now as wanted.
+            Err(e) => {
+                let now = self.gb.show(&issue.id)?;
+                if now.issue.labels().iter().any(|l| l == model::DOING) == doing {
+                    Ok((issue.with_changes(added, removed), false))
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
     /// Body, comments and relations of the issue `query` resolves to in `graph`.
     pub fn detail(&self, graph: &Graph, query: &str) -> Result<Detail> {
         let issue = graph.resolve(query)?;

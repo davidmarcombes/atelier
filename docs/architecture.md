@@ -3,7 +3,7 @@
 atelier separates *trying* from *remembering* from *keeping*.
 
 ```
-               ┌──────────────────────────────── orchestrator (planned) ─────────────────────────┐
+               ┌─────────────────────────────────── atelier run (jobs) · orchestrator (planned) ──┐
                │ creates workspaces, runs agents and checks, decides, promotes, triggers sync     │
                └───────┬───────────────────────────────┬───────────────────────────────┬──────────┘
                        │ jj                            │ ledger CLI                    │ jj git push
@@ -34,6 +34,9 @@ models or runs; those are opaque `--meta`. Spec: `ledger-spec.md`.
 deliberately promotes it.
 
 ## Typical flow
+
+Steps 1–3 are what `atelier run <issue>` does today, one job per issue
+[ADR 0036]; deciding and promoting (4–5) are still manual.
 
 1. The orchestrator runs `jj workspace add ../atelier-try-17 -r main` and starts an agent there.
 2. When the agent stops, the orchestrator reads the commit with
@@ -74,8 +77,9 @@ events (with group and meta), the attestations, and who promoted it.
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
 | `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
 | `crates/cliout` | implemented: output formats shared by the three CLIs (`--format human\|json\|compact`); `cli-conventions.md`, ADR 0035 |
-| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032 |
-| orchestrator | **planned**: drives jj, agents and checks, calls `ledger` and `issues`, triggers sync (ledger and `git bug pull`/`push`) |
+| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036 |
+| `gates` | **planned**: runs `gates.toml` on a candidate and attests the results; `atelier run` already calls it (`gates-spec.md`, ADR 0037) |
+| orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
 
@@ -99,20 +103,21 @@ setup [ADR 0031], and `atelier sync` runs fetch, `git bug pull`,
 **Viewer ↔ everything** goes through files [ADR 0026]. `atelier-view` is a
 separate process that reads each tool's state through that tool's library
 crate and never parses their files itself. Its only write is creating an issue
-through `issues::api`. The tools don't know it exists. The orchestrator will
-publish live status as ephemeral files under `<git-common-dir>/atelier/runtime/`
-(`runtime-spec.md`); anything durable it produces goes to the ledger.
+through `issues::api`. The tools don't know it exists. Job processes publish
+live status as ephemeral files under `<git-common-dir>/atelier/runtime/`
+(`runtime-spec.md`); anything durable they produce goes to the ledger.
+The viewer doesn't read them yet.
 
 ## Planned: orchestrator
 
 Not built; recorded here so the data recorded today fits it.
 
-- **Harness profiles.** A harness is data, like a stack profile: a TOML file
-  naming the agent CLI and its version range, the arguments, the system prompt
-  and tool set, and how to read its token and cost counts. Its id
-  (`claude-code@2.3/atelier-min-v1`: agent, version, config name) is what the
-  orchestrator records as the `harness` meta key. Changing a profile's
-  content means a new config name, so stats never mix two configurations.
+- **Harness profiles** (built, `harness-spec.md`). A harness is data, like a
+  stack profile: a TOML file giving the agent CLI's argv, env, stdin,
+  timeout, usage parser and sandbox wrapper. Its key
+  (`claude-code@2.1.285/claude-code-default`: agent, clean version, profile
+  name) is recorded as the `harness` meta key. Changing a profile's content
+  should mean a new profile name, so stats never mix two configurations.
 - **Bench mode.** Replay closed issues to compare harnesses and models: for
   each issue, start a workspace at the `base` recorded on its promoted
   candidate, run each harness × model in the matrix, record the candidates in

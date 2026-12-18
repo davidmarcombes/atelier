@@ -1,0 +1,195 @@
+//! Usage parsers: read what an agent printed (`out.log`) and return the
+//! well-known ledger keys it reports (docs/harness-spec.md, "Usage
+//! parsers"). One function per parser id. A value the output doesn't give,
+//! or gives unreliably, stays missing; it is never written as zero.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Parser ids a profile's `usage` may name.
+pub const PARSERS: [&str; 2] = ["none", "claude-code-json"];
+
+/// What a run cost, as far as the agent said.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_in: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_cached: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_out: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// The model the agent says it used (the `model` key), when it says.
+    #[serde(skip)]
+    pub model: Option<String>,
+}
+
+impl Usage {
+    /// `(key, value)` pairs for `ledger record --meta`, known values only.
+    pub fn meta(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        let counts = [
+            ("tokens_in", self.tokens_in),
+            ("tokens_cached", self.tokens_cached),
+            ("tokens_out", self.tokens_out),
+            ("turns", self.turns),
+        ];
+        for (k, v) in counts {
+            if let Some(v) = v {
+                out.push((k, v.to_string()));
+            }
+        }
+        if let Some(c) = self.cost_usd {
+            out.push(("cost_usd", decimal(c)));
+        }
+        out
+    }
+}
+
+/// A non-negative decimal in the well-known `digits[.digits]` form, at most
+/// six decimals: `0.0236165` → `0.023617`, `2.0` → `2`.
+pub fn decimal(v: f64) -> String {
+    let s = format!("{:.6}", v.max(0.0));
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Run parser `id` over the agent's output. Unknown ids give nothing
+/// (profiles are validated against [`PARSERS`] when loaded).
+pub fn parse(id: &str, output: &str) -> Usage {
+    match id {
+        "claude-code-json" => claude_code_json(output),
+        _ => Usage::default(),
+    }
+}
+
+/// Claude Code with `--output-format json`: the last line that is a JSON
+/// object with `"type": "result"` (docs/jobs-spike.md §3).
+///
+/// - `tokens_in` = `usage.input_tokens` + `usage.cache_creation_input_tokens`
+///   (cache writes are input; cache reads are not);
+/// - `tokens_cached` = `usage.cache_read_input_tokens`;
+/// - `tokens_out` = `usage.output_tokens`;
+/// - `turns` = `num_turns`; `cost_usd` = `total_cost_usd`;
+/// - `model`: the only key of `modelUsage`, if there is exactly one.
+///
+/// On an error result whose token counts are all zero (budget exhausted,
+/// unknown model), the counts are unknown, not zero, and are left out.
+fn claude_code_json(output: &str) -> Usage {
+    let Some(doc) = output.lines().rev().find_map(|l| {
+        let l = l.trim();
+        if !l.starts_with('{') {
+            return None;
+        }
+        serde_json::from_str::<Value>(l)
+            .ok()
+            .filter(|v| v["type"] == "result")
+    }) else {
+        return Usage::default();
+    };
+    let u = &doc["usage"];
+    let count = |v: &Value| v.as_u64();
+    let input = count(&u["input_tokens"]);
+    let created = count(&u["cache_creation_input_tokens"]).unwrap_or(0);
+    let mut usage = Usage {
+        tokens_in: input.map(|i| i + created),
+        tokens_cached: count(&u["cache_read_input_tokens"]),
+        tokens_out: count(&u["output_tokens"]),
+        turns: count(&doc["num_turns"]),
+        cost_usd: doc["total_cost_usd"].as_f64().filter(|c| *c >= 0.0),
+        model: doc["modelUsage"]
+            .as_object()
+            .filter(|m| m.len() == 1)
+            .and_then(|m| m.keys().next().cloned()),
+    };
+    let all_zero = [usage.tokens_in, usage.tokens_cached, usage.tokens_out]
+        .iter()
+        .all(|t| t.is_none_or(|t| t == 0));
+    if doc["is_error"] == true && all_zero {
+        usage.tokens_in = None;
+        usage.tokens_cached = None;
+        usage.tokens_out = None;
+    }
+    usage
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUCCESS: &str = include_str!("../tests/fixtures/usage/claude-code-json/success.json");
+    const BUDGET: &str =
+        include_str!("../tests/fixtures/usage/claude-code-json/budget-exceeded.json");
+    const UNKNOWN_MODEL: &str =
+        include_str!("../tests/fixtures/usage/claude-code-json/unknown-model.log");
+
+    #[test]
+    fn claude_code_success() {
+        // Agent chatter before the result line, as in a real out.log.
+        let log = format!("some progress\n{{\"type\":\"system\"}}\n{SUCCESS}");
+        let u = parse("claude-code-json", &log);
+        assert_eq!(u.tokens_in, Some(17 + 8838));
+        assert_eq!(u.tokens_cached, Some(44285));
+        assert_eq!(u.tokens_out, Some(299));
+        assert_eq!(u.turns, Some(2));
+        // 0.0236165 sits on a rounding boundary; parsing may be one ulp off.
+        assert!(u.cost_usd.is_some_and(|c| (c - 0.023_616_5).abs() < 1e-12));
+        assert_eq!(u.model.as_deref(), Some("claude-haiku-4-5-20251001"));
+        let keys: Vec<&str> = u.meta().iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            keys,
+            [
+                "tokens_in",
+                "tokens_cached",
+                "tokens_out",
+                "turns",
+                "cost_usd"
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_code_errors_leave_unknown_counts_out() {
+        let u = parse("claude-code-json", BUDGET);
+        assert_eq!(
+            (u.tokens_in, u.tokens_cached, u.tokens_out),
+            (None, None, None)
+        );
+        assert_eq!(u.turns, Some(1));
+        assert_eq!(u.cost_usd.map(decimal).as_deref(), Some("0.010981"));
+
+        let u = parse("claude-code-json", UNKNOWN_MODEL);
+        assert_eq!(u.tokens_in, None);
+        assert_eq!(u.cost_usd, Some(0.0));
+    }
+
+    #[test]
+    fn nothing_parsable_gives_nothing() {
+        for out in ["", "not json\n", "{\"type\":\"assistant\"}\n", "{broken\n"] {
+            assert_eq!(parse("claude-code-json", out), Usage::default());
+        }
+        assert_eq!(parse("none", SUCCESS), Usage::default());
+        assert!(Usage::default().meta().is_empty());
+    }
+
+    #[test]
+    fn decimals_fit_the_well_known_grammar() {
+        for (v, s) in [
+            (0.0, "0"),
+            (2.0, "2"),
+            (0.5, "0.5"),
+            (1e-9, "0"),
+            (12.345_678_9, "12.345679"),
+        ] {
+            assert_eq!(decimal(v), s);
+            assert!(ledger::wellknown::parse_decimal(s).is_some(), "{s}");
+        }
+    }
+}

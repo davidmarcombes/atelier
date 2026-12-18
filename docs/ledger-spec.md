@@ -136,7 +136,7 @@ cost) record once the run is over.
 
 | Key | Value | Meaning |
 |-----|-------|---------|
-| `harness` | `agent@version/config`, no spaces | agent CLI, version and config, e.g. `claude-code@2.3/atelier-min-v1` |
+| `harness` | `<agent>@<version>/<profile>`, no spaces | the profile's `agent` id, the clean version number extracted from its `version_cmd` output (`2.1.285`, not `2.1.285 (Claude Code)`), and the harness profile name, e.g. `claude-code@2.1.285/claude-code-default` (`harness-spec.md`) |
 | `model` | text | model id as reported by the agent |
 | `base` | commit id (hex) | commit the candidate was started from |
 | `tokens_in` | count (digits) | input tokens, excluding cache reads |

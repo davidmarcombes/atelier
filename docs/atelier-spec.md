@@ -1,6 +1,7 @@
 # atelier CLI: specification
 
-> **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032.
+> **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032,
+> 0036 (jobs).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: setting up a
@@ -9,6 +10,8 @@ and moving everything to and from a remote (`sync`). It stays thin. It
 **delegates** stack scaffolding to the stack's own tool (`cargo init`,
 `uv init`, `npm init`) [0029] and never wraps day-to-day commands: agents
 and humans keep calling `cargo test`, `jj`, `ledger` and `issues` directly.
+It also runs **agent jobs** (§8): an agent on one issue in a disposable
+workspace, its result recorded and gated by deterministic code [0036].
 
 ## 1. Commands
 
@@ -17,6 +20,14 @@ atelier [--format F] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name 
                                         [--machine-id <id>] [-- <extra init args>]
 atelier [--format F] [--dry-run] doctor [--repo <dir>] [--profiles]
 atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
+atelier [--format F] run <issue> [--harness H] [--model M] [--base REV] [--prompt-file F]
+                                 [--policy P] [--detach] [--keep-workspace] [--repo <dir>]
+atelier [--format F] jobs [--all] [--issue I] [--repo <dir>]
+atelier [--format F] jobs clean [--older-than AGE] [--repo <dir>]
+atelier [--format F] wait [<job>…] [--any | --all] [--timeout S] [--repo <dir>]
+atelier [--format F] logs <job> [--tail N] [-f] [--repo <dir>]
+atelier [--format F] cancel <job> [--repo <dir>]
+atelier [--format F] status [--repo <dir>]
 ```
 
 - `--format human|json|compact` (`docs/cli-conventions.md`): default human on
@@ -29,6 +40,11 @@ atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-p
   | `doctor` | `area check level detail fix\|-`, level `ok\|warn\|error` |
   | `sync` | `step status command detail` |
   | `doctor --dry-run` | one command per line (`init` and `sync` dry runs print their usual lines, status `todo`) |
+  | `run`, `cancel` | `job outcome stage tree8\|- issue\|- summary` (`run --detach`: the job id) |
+  | `jobs` | `id issue harness model stage elapsed_s status` |
+  | `wait` | as `run`, one line per job (`-` fields while it still runs) |
+  | `jobs clean` | `kind name path`, kind `job`, `lost-job` or `workspace` |
+  | `status` | ≤ 3 `ready short prio type title`, ≤ 5 `job id issue stage elapsed_s status`, `more-jobs N`, ≤ 3 `result id issue status summary`, ≤ 3 `warn class message` |
 
   Status is the JSON status name (`todo`, `applied`, `already-done`,
   `skipped`, `warning`, `failed`). In compact, warnings go to stderr as
@@ -40,7 +56,8 @@ atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-p
   command produced (a partial `init` plan, the `sync` steps).
 - `--dry-run`: print what would run and change nothing. `init` prints its
   plan with each step's command; `doctor` lists the commands its checks run;
-  `sync` lists its commands in order.
+  `sync` lists its commands in order. `run`, `cancel` and `jobs clean` refuse
+  it (exit 4); the read-only job commands ignore it.
 - Human output goes to stdout; errors go to stderr as
   `atelier: <message>` followed by `  fix: <hint>`. Every command's `--help`
   ends with examples.
@@ -60,6 +77,17 @@ atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-p
 | 4    | `not-a-repo`, `environment`, `io`                                   |
 | 5    | `unknown-stack`, `detect`, `invalid-profile`                        |
 | 6    | `command-failed`, `tool-failed`: a step's command or library call failed |
+| 4    | also `unsupported`: `run --detach` and `cancel` on Windows              |
+| 5    | also `unknown-harness`, `invalid-harness`, `unknown-job`                |
+| 7    | job outcome `gates-failed`: a required gate failed                      |
+| 8    | job outcome `no-change`: the agent changed nothing                      |
+| 9    | job outcome `failed` (agent error or timeout, a stage failed), or a lost job (`wait`) |
+| 10   | job outcome `cancelled`                                                 |
+| 124  | `wait --timeout` expired                                                |
+
+`run` exits with its job's code; `wait` with the highest code among the jobs
+it waited for (0 if all passed gates). `cancel` exits 0 once the job is
+finished.
 
 ### Finding tools
 
@@ -248,10 +276,89 @@ version skew between binaries. They are still logged as the equivalent CLI
 command. jj, git, git-bug and mise are always subprocesses (git-bug only
 through its CLI, as `issues` does).
 
-## 8. Out of scope, planned
+## 8. Jobs
 
-- **Gates runner**: `atelier gate` running `.atelier/gates.toml` and
-  attesting results to the ledger. The format is in `docs/gates-spec.md`.
+A job runs one agent on one issue. Every step is deterministic code; the
+agent only edits files in its workspace [0036]. Runtime files:
+`docs/runtime-spec.md`. Harness profiles: `docs/harness-spec.md`.
+
+### Stages
+
+1. **prepare**: `preflight` hook (does nothing yet; the place for budget and
+   policy checks), resolve the harness and its version (the `harness` key),
+   resolve `--base` to a commit, read the issue (it must be open),
+   `jj workspace add --name <job-id> -r <base> -m "atelier job <id>: <title>"`
+   at the workspace path, then mark the issue `doing` (`issues start`).
+2. **prompt**: render `.atelier/prompts/issue.md`, else the built-in
+   `templates/prompts/issue.md` (minijinja; the issue, its comments and
+   relations, the job, the base), append `--prompt-file`, write `prompt.md`.
+3. **agent**: run the harness invocation in the workspace, output appended to
+   `out.log`, killed after the harness's `timeout_s` (whole process group on
+   unix, `taskkill /T /F` on Windows). After a normal exit, leftover processes
+   in its group are killed too. Exit ≠ 0 or timeout: `failed`. Usage is parsed
+   from the output by the harness's parser.
+4. **snapshot**: `jj util snapshot` in the workspace, re-describe the change if
+   the agent changed its description. A tree equal to the base's: `no-change`.
+5. **record**: `ledger record` of the candidate (through the library), group
+   `bug:<short>`, with meta `harness`, `model`, `base`, the usage keys,
+   `duration_s`, `prompt` (the rendered prompt, as a blob) and `job`.
+6. **gating**: `gates run --cand <tree> --workspace <path> [--policy P]
+   --format json` (`docs/gates-spec.md`, Runner contract). Exit 0:
+   `gates-passed`; 1: `gates-failed`; anything else, or JSON that doesn't match, is a stage
+   failure (`failed`). `gates` is found like every tool (`ATELIER_GATES`, then
+   `PATH`); if it isn't installed the job fails with a hint.
+7. **finish**: always runs. Mark the issue back to not-doing (`issues stop`),
+   forget and delete the workspace unless `--keep-workspace` or the job
+   `failed` (kept for inspection), write `result.json`.
+
+The cancel flag is checked between stages and during the agent; a cancelled
+job still runs `finish`.
+
+### Commands
+
+- `run` blocks and prints the result; progress lines (`prepare…`) go to stderr
+  in human and compact output. `--detach` (unix) prints only the job id and
+  leaves a background process (`atelier __job-exec <id>`, in its own process
+  group, internal) to run the stages.
+- `jobs` lists running and lost jobs (`--all`: finished too).
+  `jobs clean` deletes finished job directories older than `--older-than`
+  (`30m`, `12h`, `7d`; default 0: all) with their kept workspaces, finishes
+  lost jobs as `failed` and removes them likewise, and forgets and deletes
+  any other job workspace whose job directory is gone.
+- `wait` with no ids waits for every running job. `--any` returns when one
+  is done. A lost job counts as done.
+- `logs` prints `out.log`; `-f` follows it until the job is done.
+- `cancel` (unix) sends SIGTERM to the job process, which stops the agent's
+  group and finishes as `cancelled`. If the job doesn't finish within the
+  grace period, the agent's group and the job are killed and `cancel`
+  finishes it itself.
+- `status` is the "what now" view, under ~15 compact lines: ready issues,
+  running jobs, recent results, warnings (unsandboxed harness, lost jobs).
+
+An unsandboxed harness (empty `sandbox.wrap`) is allowed but warned about
+loudly: on stderr at `run`, in `events.jsonl`, in `status`.
+
+### `[jobs]` in `.atelier/project.toml`
+
+```toml
+[jobs]
+harness = "claude-code-default"           # default --harness; no built-in default
+base = "main"                             # default --base
+workspaces = "../{repo}-ws/{job_id}"      # workspace path, relative to the repo root
+```
+
+All optional. `atelier init` never writes this table.
+
+### Platforms
+
+Foreground `run`, `jobs`, `wait`, `logs`, `status` and `jobs clean` work on
+Linux, macOS and Windows. `--detach` and `cancel` are unix-only (exit 4,
+`unsupported`). A Windows Job Object would make them possible there later.
+
+## 9. Out of scope, planned
+
+- **Gates runner**: the `gates` binary implementing the Runner contract in
+  `docs/gates-spec.md`; until it exists, jobs fail at `gating`.
 - **Template upgrades**: re-rendering templates for a newer atelier with a
   three-way merge. Today `reinit` only adds what's missing.
 - **Multiple stacks** in one project.

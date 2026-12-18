@@ -1,0 +1,112 @@
+# Harness profiles: specification — DRAFT
+
+A **harness profile** says how to run one agent CLI headless: the command,
+its environment, its time limit, its sandbox, and how to read what it cost.
+Profiles are data, like stack profiles [0030]; no agent CLI is named in
+atelier's code outside profiles and usage parsers [0036]. `atelier run` uses
+them (`atelier-spec.md`, "Jobs"). Findings behind the defaults:
+`jobs-spike.md`.
+
+## Where profiles come from
+
+One TOML file per profile, `<name>.toml`, loaded in this order; a later file
+replaces an earlier one of the same name:
+
+1. built-ins, `templates/harnesses/` (embedded in the binary);
+2. the project's `.atelier/harnesses/` (committed);
+3. the user's `$XDG_CONFIG_HOME/atelier/harnesses/` (else
+   `~/.config/atelier/harnesses/`).
+
+The user's own files win, so a cloned repository can't override a profile
+someone already trusts. `atelier jobs` and `job.json` show which source a
+job's profile came from.
+
+## Format
+
+```toml
+name = "claude-code-default"   # = the file name; [a-z0-9][a-z0-9._-]*
+agent = "claude-code"          # first part of the `harness` key; same charset
+version_cmd = ["claude", "--version"]
+argv = ["claude", "-p", "--model", "{model}", "--output-format", "json",
+        "--permission-mode", "acceptEdits", "--no-session-persistence"]
+stdin = "{prompt_file}"        # optional: file fed to stdin (default /dev/null)
+cwd = "{workspace}"            # optional; this is the default
+env = { }                      # extra variables; never put secrets here
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_*"]   # optional; trailing * = prefix
+timeout_s = 3600               # > 0
+default_model = "sonnet"       # used without --model
+usage = "claude-code-json"     # a parser id below, or "none"
+sandbox = { wrap = [] }        # argv prefix, e.g. ["bwrap", …, "--"]; required
+```
+
+- Unknown keys are errors. `version_cmd` and `argv` must name a program.
+- `sandbox` is required, so "not sandboxed" is always a written choice. An
+  empty `wrap` makes every run print `worker is NOT sandboxed`, on stderr
+  (`warning<TAB>unsandboxed<TAB>…` in compact) and as an event; `status`
+  repeats it while such a job runs.
+- `argv[0]` (and `version_cmd[0]`) may be overridden with
+  `ATELIER_<NAME>` like every tool atelier runs.
+
+## Placeholders
+
+`{prompt_file}` (absolute path of the job's `prompt.md`), `{workspace}`
+(absolute workspace path), `{model}`, `{job_id}`. Allowed in `argv`,
+`sandbox.wrap`, `stdin`, `cwd` and `env` values; not in `version_cmd`.
+`{{` and `}}` are literal braces; any other `{…}` is an error when the
+profile is loaded.
+
+Substitution is per argument: a value with spaces or quotes stays one
+argument, and nothing goes through a shell. The command run is
+`sandbox.wrap` followed by `argv`.
+
+The prompt goes on stdin, not as `@{prompt_file}`: the prompt file lives in
+`.git/atelier/runtime/`, outside the workspace, and Claude Code refuses to
+read it from there (`jobs-spike.md` §3).
+
+## The `harness` key
+
+`atelier run` records the ledger meta key `harness` as
+`<agent>@<version>/<name>` (`ledger-spec.md` §3), e.g.
+`claude-code@2.1.285/claude-code-default`. `<version>` is clean: atelier
+runs `version_cmd` in the repository root and takes the first run of digits
+and dots that contains a dot, from stdout, else stderr (`2.1.285 (Claude
+Code)` → `2.1.285`; the same rule as `doctor`'s tool versions). If
+`version_cmd` fails or prints no version, the job fails in `prepare`.
+
+Changing what a profile does means a new `name`, so two configurations never
+share a key in `ledger stats`.
+
+## Usage parsers
+
+A parser reads the agent's output (`out.log`, stdout and stderr together)
+and returns the well-known keys it can find: `tokens_in`, `tokens_cached`,
+`tokens_out`, `turns`, `cost_usd`, and the `model` actually used. A value
+the output doesn't give, or gives unreliably, stays missing; it is never
+recorded as zero. Parsers live in `crates/atelier/src/usage.rs`, one
+function per id, tested against captured output in
+`crates/atelier/tests/fixtures/usage/<id>/`.
+
+| Id | Reads |
+|----|-------|
+| `none` | nothing |
+| `claude-code-json` | the last line that is a JSON object with `"type": "result"` (Claude Code `--output-format json`) |
+
+`claude-code-json`:
+
+| Key | From |
+|-----|------|
+| `tokens_in` | `usage.input_tokens + usage.cache_creation_input_tokens` (cache writes are input) |
+| `tokens_cached` | `usage.cache_read_input_tokens` |
+| `tokens_out` | `usage.output_tokens` (includes thinking) |
+| `turns` | `num_turns` |
+| `cost_usd` | `total_cost_usd`, recorded with at most 6 decimals |
+| `model` | the only key of `modelUsage` |
+
+When `is_error` is true and every token count is 0 (budget exhausted,
+unknown model), the token counts are left out; cost and turns are kept.
+
+## Planned
+
+- **Windows sandboxing and process trees**: a Job Object per job would kill
+  every child when the job ends and would make `--detach` and `cancel`
+  possible on Windows (`atelier-spec.md`, "Jobs").

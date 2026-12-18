@@ -9,8 +9,12 @@
 //! actually run.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -102,7 +106,7 @@ impl Runner {
 
     /// Run a read-only command (a check). Not recorded. A program that
     /// can't be started is an `Err` (usually `NotFound`).
-    pub fn probe(&self, dir: &Path, argv: &[String]) -> std::io::Result<Outcome> {
+    pub fn probe(&self, dir: &Path, argv: &[String]) -> io::Result<Outcome> {
         spawn(dir, argv, &[])
     }
 
@@ -112,7 +116,7 @@ impl Runner {
         dir: &Path,
         argv: &[String],
         env: &[(&str, &str)],
-    ) -> std::io::Result<Outcome> {
+    ) -> io::Result<Outcome> {
         spawn(dir, argv, env)
     }
 
@@ -169,12 +173,9 @@ impl Runner {
     }
 }
 
-fn spawn(dir: &Path, argv: &[String], env: &[(&str, &str)]) -> std::io::Result<Outcome> {
+fn spawn(dir: &Path, argv: &[String], env: &[(&str, &str)]) -> io::Result<Outcome> {
     let Some((program_name, rest)) = argv.split_first() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "empty command",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
     };
     let out = Command::new(program(program_name))
         .args(rest)
@@ -187,6 +188,230 @@ fn spawn(dir: &Path, argv: &[String], env: &[(&str, &str)]) -> std::io::Result<O
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
+}
+
+// ------------------------------------------------------------ supervised runs
+
+/// A long-running child whose output goes to files: an agent, the gates.
+/// On unix it gets its own process group, so the whole tree can be killed.
+#[derive(Debug, Clone, Copy)]
+pub struct Spawn<'a> {
+    pub dir: &'a Path,
+    /// `argv[0]` is mapped through [`program`].
+    pub argv: &'a [String],
+    pub env: &'a [(String, String)],
+    /// Variables to remove: `NAME`, or `PREFIX*` for every name with that prefix.
+    pub env_remove: &'a [String],
+    /// File fed to stdin; `None` is `/dev/null`.
+    pub stdin: Option<&'a Path>,
+    /// Appended to. `stdout` and `stderr` may be the same file.
+    pub stdout: &'a Path,
+    pub stderr: &'a Path,
+}
+
+fn append(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Start `s` without waiting. See [`supervise`].
+pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Child> {
+    let Some((name, rest)) = s.argv.split_first() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
+    };
+    let out = append(s.stdout)?;
+    let err = if s.stderr == s.stdout {
+        out.try_clone()?
+    } else {
+        append(s.stderr)?
+    };
+    let stdin = match s.stdin {
+        Some(p) => Stdio::from(File::open(p)?),
+        None => Stdio::null(),
+    };
+    let mut cmd = Command::new(program(name));
+    cmd.args(rest)
+        .current_dir(s.dir)
+        .stdin(stdin)
+        .stdout(out)
+        .stderr(err);
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy();
+        if s.env_remove
+            .iter()
+            .any(|p| crate::harness::env_matches(p, &k))
+        {
+            cmd.env_remove(k.as_ref());
+        }
+    }
+    cmd.envs(s.env.iter().map(|(k, v)| (k, v)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd.spawn()
+}
+
+/// How a supervised child ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// Exit code; `None` when killed by a signal.
+    Exited(Option<i32>),
+    TimedOut,
+    Cancelled,
+}
+
+/// Wait for `child`, killing its whole tree when `deadline` passes or
+/// `cancel` becomes true: on unix TERM to its process group, then KILL
+/// after `grace`; on Windows `taskkill /T /F`.
+pub fn supervise(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    cancel: &AtomicBool,
+    grace: Duration,
+) -> io::Result<Ended> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            // Leftovers the agent started in its group go with it.
+            #[cfg(unix)]
+            let _ = signal_group(child.id(), Signal::Kill);
+            return Ok(Ended::Exited(status.code()));
+        }
+        let ended = if cancel.load(Ordering::SeqCst) {
+            Some(Ended::Cancelled)
+        } else if deadline.is_some_and(|d| Instant::now() >= d) {
+            Some(Ended::TimedOut)
+        } else {
+            None
+        };
+        if let Some(ended) = ended {
+            kill_tree(child, grace);
+            return Ok(ended);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Kill `child` and everything it started, then reap it.
+pub fn kill_tree(child: &mut Child, grace: Duration) {
+    #[cfg(unix)]
+    {
+        let _ = signal_group(child.id(), Signal::Term);
+        let until = Instant::now() + grace;
+        while Instant::now() < until {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = signal_group(child.id(), Signal::Kill);
+    }
+    #[cfg(windows)]
+    {
+        let _ = grace;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Signals atelier sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Term,
+    Kill,
+}
+
+#[cfg(unix)]
+fn rustix_pid(pid: u32) -> io::Result<rustix::process::Pid> {
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("bad pid {pid}")))
+}
+
+#[cfg(unix)]
+fn rustix_signal(sig: Signal) -> rustix::process::Signal {
+    match sig {
+        Signal::Term => rustix::process::Signal::TERM,
+        Signal::Kill => rustix::process::Signal::KILL,
+    }
+}
+
+/// Send `sig` to process `pid`.
+pub fn signal(pid: u32, sig: Signal) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        rustix::process::kill_process(rustix_pid(pid)?, rustix_signal(sig)).map_err(io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, sig);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "signals need unix",
+        ))
+    }
+}
+
+/// Send `sig` to the process group `pgid`.
+pub fn signal_group(pgid: u32, sig: Signal) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        rustix::process::kill_process_group(rustix_pid(pgid)?, rustix_signal(sig))
+            .map_err(io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pgid, sig);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "signals need unix",
+        ))
+    }
+}
+
+/// Start `argv` (its `argv[0]` used as is, not through [`program`]) in its
+/// own process group, stdin from `/dev/null`, output appended to `log`, and
+/// don't wait for it. Unix only: it survives the terminal closing
+/// (docs/jobs-spike.md §2).
+pub fn spawn_detached(
+    dir: &Path,
+    argv: &[String],
+    env: &[(String, String)],
+    log: &Path,
+) -> io::Result<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let Some((name, rest)) = argv.split_first() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
+        };
+        let out = append(log)?;
+        let child = Command::new(name)
+            .args(rest)
+            .current_dir(dir)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .process_group(0)
+            .spawn()?;
+        Ok(child.id())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, argv, env, log);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "detaching needs unix",
+        ))
+    }
 }
 
 #[cfg(test)]

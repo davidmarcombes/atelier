@@ -1,17 +1,28 @@
-# Orchestrator runtime files: specification
+# Job runtime files: specification
 
-> **DRAFT.** Nothing implements this yet. It is the file contract between the
-> future orchestrator (writer) and `atelier-view` (reader), in the same spirit
-> as the ledger: separate processes communicating through files [ADR 0026].
+> **DRAFT.** Implemented by `atelier run` and the job commands
+> (`atelier-spec.md` §8, ADR 0036). It is the file contract between job
+> processes (writers) and readers such as `atelier jobs`, `atelier status` and
+> later `atelier-view`: separate processes communicating through files
+> [ADR 0026]. There is no long-running orchestrator; each job is its own
+> process.
 
 ## Layout
 
 ```
 <git-common-dir>/atelier/runtime/
-  state.json            current snapshot; replaced atomically
-  events.jsonl          append-only event stream; rotated
-  events.1.jsonl        previous file after rotation (one kept)
-  jobs/<job-id>/out.log raw agent and check output, append-only
+  state.json              derived snapshot of all jobs; replaced atomically
+  state.lock              lock serialising state.json and events.jsonl writes
+  events.jsonl            append-only event stream; rotated
+  events.1.jsonl          previous file after rotation (one kept)
+  jobs/<job-id>/
+    lock                  held by the job's process while it runs
+    job.json              the job: spec, resolved inputs, stages; replaced atomically
+    prompt.md             the rendered prompt given to the agent
+    out.log               agent and gates output, append-only, for tailing
+    gates.json            stdout of `gates run --format json`
+    exec.log              stdout/stderr of a detached job process (unix)
+    result.json           final result; present once the job is finished
 ```
 
 `<git-common-dir>` is `git rev-parse --git-common-dir`, so all jj workspaces of
@@ -19,112 +30,196 @@ a repository share one runtime directory.
 
 ## Rules
 
-1. **Everything under `runtime/` is ephemeral.** It may be deleted at any time
-   when the orchestrator is stopped; nothing is lost but live status. It is
-   never synced or pushed.
+1. **Everything under `runtime/` is ephemeral.** It is never synced or pushed.
+   Deleting it loses live status and logs, nothing durable.
 2. **Anything durable goes to the ledger**: candidates (`ledger record`), gate
    results (`ledger attest`, logs as blobs), decisions. Issue state goes
-   through `issues`.
-3. **Only the orchestrator writes** these files. Readers never lock or modify
-   them.
-4. `state.json` is written to a temporary file in the same directory, fsynced,
-   then renamed over the old one. Readers never see a partial file.
+   through the `issues` library.
+3. **Writers.** A job's directory is written by the job's own process while it
+   holds `jobs/<id>/lock`. The only other writers are `atelier cancel` and
+   `atelier jobs clean`, and only for a job whose lock is free (its process is
+   gone): they finish it as `cancelled` or `failed`. `state.json` and
+   `events.jsonl` are written by any of these, always under `state.lock`.
+   Readers never lock or modify anything.
+4. `state.json`, `job.json` and `result.json` are written to a temporary file in
+   the same directory, fsynced, then renamed over the old one. Readers never
+   see a partial file.
 5. `events.jsonl` gets whole lines only, each ending with `\n`. A reader
-   ignores a final line without `\n` (a write in progress). When the file
-   exceeds 10 MiB, the orchestrator renames it to `events.1.jsonl` (replacing
-   the old one) and starts a new file.
+   ignores a final line without `\n`. When the file exceeds 10 MiB, the writer
+   renames it to `events.1.jsonl` (replacing the old one) and starts a new file.
 6. Every JSON object has `"v": 1`. Readers reject a `v` they don't know, and
    ignore unknown fields. Adding an optional field doesn't bump `v`; changing or
    removing one does.
 7. Times are RFC 3339 UTC strings, like the ledger.
-8. `<job-id>` matches `[a-z0-9-]{1,64}`.
+8. `<job-id>` is `YYYYMMDD-HHMMSS-xxxx` (UTC creation time, 4 hex digits).
+   Commands accept the full id, a unique prefix or a unique suffix.
 
-## `state.json` (v1)
+## Liveness: running, lost, finished
+
+Liveness comes from the lock file, not from pids (pids are reused, and the
+lock works the same on every platform). A job is:
+
+- **finished** when `job.json` has `"status": "finished"` (then `result.json`
+  exists);
+- **running** when its status is `running` and its `lock` is held;
+- **lost** when its status is `running`, its lock is free, and it is not still
+  starting (a job with no `pid` yet, created less than 10 s ago, is starting).
+
+A lost job's process died without finishing: killed, crashed, machine
+rebooted. `atelier jobs clean` finishes it as `failed` (reason `lost: …`),
+stops its issue, and removes its directory and workspace.
+`atelier wait` treats a lost job as done, with exit 9.
+
+## `job.json` (v1)
 
 ```json
 {
   "v": 1,
-  "orchestrator": {
-    "pid": 4242,
-    "status": "running",
-    "started": "2026-12-18T09:00:00Z",
-    "heartbeat": "2026-12-18T09:41:12Z"
-  },
-  "agents": { "running": 2, "max": 4 },
-  "jobs": [
-    {
-      "id": "j-20261218-0007",
-      "issue": "a1b2c3d",
-      "workspace": "../atelier-try-17",
-      "agent": "claude-code",
-      "model": "claude-opus-5-5",
-      "step": "checks",
-      "started": "2026-12-18T09:30:02Z",
-      "tokens": { "input": 182311, "output": 9120, "cached": 640000 },
-      "turns": 41,
-      "cost_usd": 1.92,
-      "candidates": 2
-    }
+  "id": "20261218-154123-3b24",
+  "spec": { "issue": "37014a0", "harness": "claude-code-default", "model": null,
+            "base": "main", "prompt_file": null, "policy": null,
+            "keep_workspace": false, "detach": true },
+  "issue": { "id": "37014a08e2d6…", "short": "37014a0", "title": "Parser drops the last line" },
+  "harness": { "name": "claude-code-default", "source": "builtin",
+               "key": "claude-code@2.1.285/claude-code-default", "sandboxed": false },
+  "model": "sonnet",
+  "base": "8f17b404c909a9e1b86fd85b9cb4baf457fdcae0",
+  "workspace": "/home/me/src/shop-ws/20261218-154123-3b24",
+  "pid": 39756,
+  "agent_pid": 39770,
+  "created": "2026-12-18T15:41:23.650Z",
+  "updated": "2026-12-18T15:41:25.890Z",
+  "status": "running",
+  "stage": "agent",
+  "stages": [
+    { "stage": "prepare", "started": "…", "ended": "…", "ok": true, "message": null }
   ],
-  "queue": [
-    { "issue": "d4e5f6a", "reason": "ready, p1" }
-  ]
+  "outcome": null
+}
+```
+
+`spec` is the request as given; the other fields are what it resolved to.
+`workspace` is computed when the job is created; `issue`, `harness.key` and
+`base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
+process group). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,
+`record`, `gating`, `finish`.
+
+## `result.json` (v1)
+
+Written once, at the end of `finish`. `atelier run --format json` prints it as
+`{"result": …}`; `atelier wait --format json` includes it per job.
+
+```json
+{
+  "v": 1,
+  "job": "20261218-154123-3b24",
+  "outcome": "gates-passed",
+  "stage": "gating",
+  "reason": null,
+  "issue": "37014a0",
+  "candidate": { "tree": "bf2f05b9…", "commit": "70047fcf…", "change_id": "onzspnpy…" },
+  "base": "8f17b404…",
+  "harness": "claude-code@2.1.285/claude-code-default",
+  "model": "claude-sonnet-5-5",
+  "usage": { "tokens_in": 8855, "tokens_cached": 44285, "tokens_out": 299,
+             "turns": 2, "cost_usd": 0.0236 },
+  "duration_s": 61.2,
+  "gates": { "passed": true, "exit": 0, "failed": [] },
+  "workspace": { "path": "/home/me/src/shop-ws/20261218-154123-3b24", "kept": false },
+  "summary": "gates passed on bf2f05b9",
+  "warnings": [],
+  "finished": "2026-12-18T15:42:28Z"
 }
 ```
 
 | Field | Meaning |
 |-------|---------|
-| `orchestrator.status` | `running`, `paused` or `stopping` |
-| `orchestrator.heartbeat` | updated at least every 10 s. A reader treats a heartbeat older than 30 s, or a missing file, as "orchestrator not running" |
-| `agents.running`, `agents.max` | agent slots in use and allowed |
-| `jobs[].issue` | issue short id, or `null` for a job without an issue |
-| `jobs[].workspace` | jj workspace path |
-| `jobs[].agent`, `jobs[].model` | opaque strings, as in ledger meta |
-| `jobs[].step` | `starting`, `agent`, `checks`, `deciding` or `cleanup` |
-| `jobs[].tokens` | counts so far (`cached` = cache-read input, not in `input`); `null` when the agent doesn't report them |
-| `jobs[].turns` | agent turns so far; `null` when unknown |
-| `jobs[].cost_usd` | cost so far in USD, as reported by the agent or computed from a price table; `null` when unknown |
-| `jobs[].candidates` | candidates recorded in the ledger by this job so far |
-| `queue[]` | issues waiting for a slot, in the order they'll start |
+| `outcome` | `gates-passed`, `gates-failed`, `no-change`, `failed` or `cancelled` |
+| `stage` | the stage the job stopped in |
+| `reason` | why it failed or was cancelled; `null` otherwise |
+| `candidate` | the recorded candidate; `null` if none |
+| `model` | the model the agent reported, else the requested one |
+| `usage` | from the harness's usage parser (`harness-spec.md`, Usage parsers); fields it doesn't know are absent (`{}` when nothing was parsed) |
+| `duration_s` | wall time of the agent stage |
+| `gates` | `null` if gating didn't run; `failed` lists the gates that failed, timed out or errored, optional ones included |
+| `workspace.kept` | the workspace was left in place (`--keep-workspace`, or the job failed) |
 
-These counters are live and vanish with the job. When an agent run ends, the
-orchestrator records its candidate with the final values as well-known ledger
-meta (`ledger-spec.md` §3, ADR 0033): `harness` (the harness profile id),
-`model`, `base`, `tokens_in`, `tokens_out`, `tokens_cached`, `turns`,
-`cost_usd`, `duration_s` and `prompt`. Anything it doesn't know is left out,
-never written as 0. `ledger stats` and the viewer's efficiency page read them
-from there.
+## `state.json` (v1)
+
+A cache rebuilt from the job directories after every job change (under
+`state.lock`), so that readers need one file read. It can always be rebuilt;
+`atelier jobs` and `atelier status` read the job directories directly.
+
+```json
+{
+  "v": 1,
+  "updated": "2026-12-18T15:41:28Z",
+  "running": 1,
+  "jobs": [
+    { "id": "20261218-154123-3b24", "issue": "37014a0", "title": "Parser drops the last line",
+      "harness": "claude-code@2.1.285/claude-code-default", "model": "sonnet",
+      "stage": "agent", "status": "running", "outcome": null, "sandboxed": false,
+      "created": "2026-12-18T15:41:23Z", "elapsed_s": 41,
+      "workspace": "/home/me/src/shop-ws/20261218-154123-3b24", "pid": 39756 }
+  ],
+  "recent": []
+}
+```
+
+`jobs` holds running and lost jobs; `recent` the 10 most recently created
+finished ones.
+`status` is `running`, `lost`, or the outcome. Lost is as seen by the writer;
+a reader that cares re-checks the lock.
 
 ## `events.jsonl` (v1)
 
-One JSON object per line. Common fields: `v`, `at` (time), `type`, and `job`
-where it applies.
+One JSON object per line. Common fields: `v`, `at`, `type`, `job`.
 
 ```jsonl
-{"v":1,"at":"2026-12-18T09:30:02Z","type":"job-started","job":"j-20261218-0007","issue":"a1b2c3d","workspace":"../atelier-try-17","agent":"claude-code","model":"claude-opus-5-5"}
-{"v":1,"at":"2026-12-18T09:35:40Z","type":"job-step","job":"j-20261218-0007","step":"checks"}
-{"v":1,"at":"2026-12-18T09:36:10Z","type":"candidate-recorded","job":"j-20261218-0007","tree":"9f2c…","group":"bug:a1b2c3d"}
-{"v":1,"at":"2026-12-18T09:41:00Z","type":"job-finished","job":"j-20261218-0007","outcome":"promoted","tree":"9f2c…"}
-{"v":1,"at":"2026-12-18T09:41:05Z","type":"orchestrator","status":"paused","message":"paused by user"}
+{"v":1,"at":"2026-12-18T15:41:23Z","type":"job-stage","job":"20261218-154123-3b24","stage":"prepare"}
+{"v":1,"at":"2026-12-18T15:41:24Z","type":"job-started","job":"20261218-154123-3b24","issue":"37014a0","workspace":"/home/me/src/shop-ws/20261218-154123-3b24","harness":"claude-code@2.1.285/claude-code-default","model":"sonnet"}
+{"v":1,"at":"2026-12-18T15:41:25Z","type":"warning","job":"20261218-154123-3b24","class":"unsandboxed","message":"worker is NOT sandboxed: harness `claude-code-default` has an empty sandbox.wrap"}
+{"v":1,"at":"2026-12-18T15:41:26Z","type":"candidate-recorded","job":"20261218-154123-3b24","tree":"bf2f05b9…","group":"bug:37014a0"}
+{"v":1,"at":"2026-12-18T15:41:28Z","type":"job-finished","job":"20261218-154123-3b24","outcome":"gates-passed","stage":"gating","tree":"bf2f05b9…","message":null}
 ```
 
 | `type` | Extra fields |
 |--------|--------------|
-| `job-started` | `issue`, `workspace`, `agent`, `model` |
-| `job-step` | `step` |
+| `job-stage` | `stage` |
+| `job-started` | `issue`, `workspace`, `harness`, `model` (after `prepare` resolved them) |
 | `candidate-recorded` | `tree`, `group` (the ledger has the full facts) |
-| `job-finished` | `outcome`: `promoted`, `rejected`, `failed` or `cancelled`; `tree` (optional); `message` (optional) |
-| `orchestrator` | `status`, `message` (optional) |
+| `warning` | `class` (e.g. `unsandboxed`), `message` |
+| `job-finished` | `outcome`, `stage`, `tree` (or `null`), `message` (the reason, or `null`) |
 
-## `jobs/<job-id>/out.log`
+## `out.log`
 
-Raw, append-only text output of the job's agent and checks, for tailing. It is
-deleted with the job's directory once the job is finished and its durable
-results are in the ledger. Check logs that matter are attached to the ledger
-as blobs with `ledger attest --log`.
+Raw, append-only output of the agent and of `gates`, for `atelier logs -f`.
+atelier adds a marker line starting with `== atelier: ` before each command
+it runs (`agent: …`, `gates: …`). Gate
+logs that matter are in the ledger as blobs (`gates-spec.md`, Runner
+contract); `out.log` is deleted with the job directory by `atelier jobs
+clean`.
+
+## Usage in the ledger
+
+Live counters are not kept here. When the agent stage ends, the candidate is
+recorded with the final values as well-known ledger meta (`ledger-spec.md` §3,
+ADR 0033): `harness`, `model`, `base`, `tokens_in`, `tokens_out`,
+`tokens_cached`, `turns`, `cost_usd`, `duration_s`, `prompt` (blob) and `job`.
+Anything unknown is left out, never written as 0. `ledger stats` and the
+viewer's efficiency page read them from there.
+
+## Platforms
+
+Foreground `atelier run`, `jobs`, `wait`, `logs`, `status` and `jobs clean`
+work everywhere. `--detach` and `cancel` are unix-only in v1: they rely on
+process groups and signals. On Windows the timeout kills the agent's tree with
+`taskkill /T /F`. A Windows Job Object (children killed when the job handle
+closes) is the better later option and would make `--detach` and `cancel`
+possible there too.
 
 ## In the viewer
 
-Until this is implemented, the `orchestrator` source reports
-"not available yet". The implementation will watch `runtime/`, show
-`state.json` on the home tile and a jobs page, and tail `out.log` over SSE.
+Not wired yet: the `orchestrator` source still reports "not available yet".
+It will read `state.json`, show running jobs on the home tile and a jobs page,
+and tail `out.log` over SSE.

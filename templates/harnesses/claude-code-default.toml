@@ -1,0 +1,25 @@
+# Claude Code, headless (docs/harness-spec.md, docs/jobs-spike.md §3).
+# Edits files without asking (acceptEdits); shell commands need
+# --allowedTools in a project or user profile of your own.
+name = "claude-code-default"
+agent = "claude-code"
+version_cmd = ["claude", "--version"]
+argv = [
+  "claude", "-p",
+  "--model", "{model}",
+  "--output-format", "json",
+  "--permission-mode", "acceptEdits",
+  "--no-session-persistence",
+]
+# The prompt file is outside the workspace, where `@file` can't read it.
+stdin = "{prompt_file}"
+cwd = "{workspace}"
+env = {}
+# Don't let the worker join a Claude Code session that started atelier.
+env_remove = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_AGENT_SDK_*", "CLAUDE_PID", "CLAUDE_EFFORT"]
+timeout_s = 3600
+default_model = "sonnet"
+usage = "claude-code-json"
+# Not sandboxed: every run prints a warning. Set an argv prefix (bwrap,
+# sandbox-exec, a container) in your own profile.
+sandbox = { wrap = [] }

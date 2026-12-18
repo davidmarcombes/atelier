@@ -17,6 +17,8 @@ together, in the same change.
    readable.
 4. **Facts, not lifecycle.** No fields or ops for agents, models, runs, or
    "in progress". Provenance goes in opaque `meta`, grouping in `group`.
+   Well-known meta keys (spec §3, ADR 0033) are a convention: warn, never
+   reject, and keep `store`, `sync` and `cache` independent of `wellknown`.
 5. **Keyed by tree id.** Candidates are identified by git tree id only.
    `change_id` and `commit` are data, never keys.
 6. **CAS ref updates.** Every local write to `refs/ledger/*` goes through gix
@@ -47,15 +49,24 @@ together, in the same change.
 | `cache` | SQLite cache of synced events; rebuilt when `refs/ledger/main` moves |
 | `state` | pure derivation: candidate states, effective decisions, conflicts (§4) |
 | `sync`  | fold, fetch, merge, push; `git` subprocesses only for transport |
-| `commands` | one handler per verb, returning JSON + human output |
+| `wellknown` | the well-known meta keys: parsers, typed accessors, `validate` |
+| `stats` | `ledger stats`: attempts, buckets, aggregates; pure over events |
+| `commands` | one handler per verb, returning JSON, human and compact output |
 | `cli`   | clap definitions and dispatch; no business logic            |
+
+## Recording candidates (as an agent or orchestrator)
+
+Always pass `--meta base=<commit you started from>`, `harness=agent@ver/config`
+and `model=…`; add `tokens_in`, `tokens_out`, `tokens_cached`, `turns`,
+`cost_usd`, `duration_s` when known (plain numbers, no units) and
+`prompt=@file`. Leave unknown keys out, never `0`. Fix any `record` warning.
 
 ## When you change…
 
 - **an event type:** update §3 of the spec and its `jsonl` example, and keep a
   round-trip test per op. `cargo test -p ledger event::` must pass.
-- **a CLI verb or flag:** update the §8 table and the `every_command_*` test in
-  `cli.rs`.
+- **a CLI verb or flag:** update the §8 tables (with compact fields) and the
+  `every_command_*` tests in `cli.rs`; follow `agents/cli.md`.
 - **the ref or file layout, or the sync steps:** update §5–§7 and write an ADR.
 
 ## Tests

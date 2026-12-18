@@ -60,7 +60,9 @@ a repository share one runtime directory.
       "model": "claude-opus-5-5",
       "step": "checks",
       "started": "2026-12-18T09:30:02Z",
-      "tokens": { "input": 182311, "output": 9120 },
+      "tokens": { "input": 182311, "output": 9120, "cached": 640000 },
+      "turns": 41,
+      "cost_usd": 1.92,
       "candidates": 2
     }
   ],
@@ -79,9 +81,19 @@ a repository share one runtime directory.
 | `jobs[].workspace` | jj workspace path |
 | `jobs[].agent`, `jobs[].model` | opaque strings, as in ledger meta |
 | `jobs[].step` | `starting`, `agent`, `checks`, `deciding` or `cleanup` |
-| `jobs[].tokens` | counts so far; `null` when the agent doesn't report them |
+| `jobs[].tokens` | counts so far (`cached` = cache-read input, not in `input`); `null` when the agent doesn't report them |
+| `jobs[].turns` | agent turns so far; `null` when unknown |
+| `jobs[].cost_usd` | cost so far in USD, as reported by the agent or computed from a price table; `null` when unknown |
 | `jobs[].candidates` | candidates recorded in the ledger by this job so far |
 | `queue[]` | issues waiting for a slot, in the order they'll start |
+
+These counters are live and vanish with the job. When an agent run ends, the
+orchestrator records its candidate with the final values as well-known ledger
+meta (`ledger-spec.md` §3, ADR 0033): `harness` (the harness profile id),
+`model`, `base`, `tokens_in`, `tokens_out`, `tokens_cached`, `turns`,
+`cost_usd`, `duration_s` and `prompt`. Anything it doesn't know is left out,
+never written as 0. `ledger stats` and the viewer's efficiency page read them
+from there.
 
 ## `events.jsonl` (v1)
 

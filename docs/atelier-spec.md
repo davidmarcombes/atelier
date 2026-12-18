@@ -13,11 +13,27 @@ and humans keep calling `cargo test`, `jj`, `ledger` and `issues` directly.
 ## 1. Commands
 
 ```
-atelier [--json] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name <name>]
-                                    [--machine-id <id>] [-- <extra init args>]
-atelier [--json] [--dry-run] doctor [--repo <dir>] [--profiles]
-atelier [--json] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
+atelier [--format F] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name <name>]
+                                        [--machine-id <id>] [-- <extra init args>]
+atelier [--format F] [--dry-run] doctor [--repo <dir>] [--profiles]
+atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
 ```
+
+- `--format human|json|compact` (`docs/cli-conventions.md`): default human on
+  a terminal, else compact. `--json` is `--format json`. Compact lines are
+  tab-separated, `-` for an empty field:
+
+  | Command | Lines |
+  |---------|-------|
+  | `init` | `step status command\|- detail` per plan step |
+  | `doctor` | `area check level detail fix\|-`, level `ok\|warn\|error` |
+  | `sync` | `step status command detail` |
+  | `doctor --dry-run` | one command per line (`init` and `sync` dry runs print their usual lines, status `todo`) |
+
+  Status is the JSON status name (`todo`, `applied`, `already-done`,
+  `skipped`, `warning`, `failed`). In compact, warnings go to stderr as
+  `warning<TAB><class><TAB><message>` (classes `init`, `sync`,
+  `not-overwritten`) and errors as `error<TAB><kind><TAB><message>; fix: <hint>`.
 
 - `--json`: one JSON document on stdout. On error it carries
   `"error": {"kind", "message", "hint", "exit"}` next to whatever report the
@@ -26,7 +42,8 @@ atelier [--json] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
   plan with each step's command; `doctor` lists the commands its checks run;
   `sync` lists its commands in order.
 - Human output goes to stdout; errors go to stderr as
-  `atelier: <message>` followed by `  fix: <hint>`.
+  `atelier: <message>` followed by `  fix: <hint>`. Every command's `--help`
+  ends with examples.
 - `--repo` defaults to the current directory (`init`) or the repository that
   contains it (`doctor`, `sync`; the nearest directory holding `.jj` or
   `.git`, not going up into a `GIT_CEILING_DIRECTORIES` entry).

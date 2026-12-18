@@ -64,8 +64,10 @@ can remove a relation to an issue that no longer exists.
 
 ## 4. Commands
 
-Global options: `--json` (one JSON document on stdout), `-C <path>` (run as if
-started in `<path>`).
+Global options: `--format human|json|compact` (`docs/cli-conventions.md`;
+default human on a terminal, else compact), `--json` (= `--format json`: one
+JSON document on stdout), `-C <path>` (run as if started in `<path>`). Every
+command's `--help` ends with examples.
 
 | Command | Behaviour |
 |---|---|
@@ -126,8 +128,8 @@ as a blocker and have no other open (or missing) blocker.
 | same as the cause | `new` created the issue, but adding its labels failed | `labels-after-create` |
 
 With `--json`, errors print on stdout as
-`{"error": {"kind": "...", "message": "...", "exit": N}}`. Without it they go to
-stderr as `issues: <message>`. Usage errors (exit 2) come from clap and are
+`{"error": {"kind": "...", "message": "...", "exit": N}}`. In compact they go
+to stderr as `error<TAB><kind><TAB><message>`, in human as `issues: <message>`. Usage errors (exit 2) come from clap and are
 always plain text on stderr.
 
 ## 7. JSON output shapes
@@ -170,6 +172,24 @@ most urgent `p:` label, or `null`. `labels` is every label, sorted.
 | `close` | `{"issue": summary, "changed": bool, "unblocked": [summary]}` |
 | `tree` | `{"id", "hierarchy": node, "blocked_by": node, "blocks": node}`; node = reference + `{"repeat": bool, "children": [node]}` |
 | `lint` | `{"errors": [finding], "warnings": [finding]}`; finding = `{"code", "id", "short", "message"}` |
+
+### Compact output
+
+Tab-separated, no header (`docs/cli-conventions.md`). `id` is the 7-character
+git-bug human id, `prio` a digit or `-`, booleans `0`/`1`.
+
+| Command | Lines |
+|---------|-------|
+| `init` | `git-bug-version identity-id identity-name` |
+| `new` | `id` |
+| `show` | `issue id status type prio title`; `label <label>` each; `rel <kind> id status` with kind `blocked-by`, `blocks`, `parent`, `children`, `found-in`, `discoveries`; `body <text>`; `comment <author> <text>` each |
+| `ready` | `id prio type title` |
+| `link` | `added <label>` or `present <label>` |
+| `unlink` | `removed <label>` |
+| `start`, `stop` | `id changed` |
+| `close` | `closed id changed`; `unblocked id title` each |
+| `tree` | `<hierarchy\|waits-on\|waited-by> depth id status is-target repeat title` |
+| `lint` | `<error\|warning> code id\|- message` |
 
 ## 8. Implementation notes
 

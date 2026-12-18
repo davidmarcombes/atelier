@@ -15,13 +15,16 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
 | `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`           |
+| `crates/cliout/`      | output formats shared by the three CLIs               |
 | `templates/`          | atelier's tools list, stack profiles, project templates |
+| `docs/design.md`      | one page: design principles, tools and libraries reused |
 | `docs/architecture.md`| the three layers and how the parts interact           |
 | `docs/ledger-spec.md` | DRAFT spec: event schema v1, layout, sync, CLI        |
 | `docs/issues-spec.md` | DRAFT spec: issue labels, commands, JSON, ready queue |
 | `docs/viewer-spec.md` | DRAFT spec: viewer sources, routes, security, live    |
 | `docs/runtime-spec.md`| DRAFT spec: orchestrator runtime files (not built)    |
 | `docs/atelier-spec.md`| DRAFT spec: atelier commands, stack profiles, init    |
+| `docs/cli-conventions.md` | DRAFT: `--format`, compact output, `--help` examples |
 | `docs/gates-spec.md`  | DRAFT spec: `gates.toml` format (no runner yet)       |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
@@ -40,6 +43,7 @@ intentionally promoted states land in git (the **code store**). See
 | changing `crates/viewer/` or adding a viewer source      | `agents/viewer.md` + `agents/rust.md` |
 | changing `crates/atelier/` or `templates/`, adding a stack | `agents/atelier.md` + `agents/rust.md` |
 | changing a spec rule, a parser, or a pure graph/state function | `agents/verification.md`      |
+| adding or changing CLI output, flags or `--help`         | `agents/cli.md`                     |
 | about to say a task is done                              | `agents/gates.md`                   |
 | changing behavior, a decision, the spec, or docs         | `agents/docs.md`                    |
 | adding a dependency                                      | `agents/rust.md` (Dependencies)     |

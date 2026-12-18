@@ -3,14 +3,16 @@
 My personal software workshop: a local-first toolset for running AI coding
 agents on artisan-scale projects.
 
-**Status:** the `ledger` CLI is implemented (all 11 commands, multi-machine
-sync), with unit and end-to-end tests. `issues`, a planning layer on top of
+**Status:** the `ledger` CLI is implemented (all 12 commands, multi-machine
+sync, `stats` over well-known meta keys such as tokens and cost), with unit
+and end-to-end tests. `issues`, a planning layer on top of
 [git-bug](https://github.com/git-bug/git-bug), adds relations, a ready queue
 and validated labels (SHA-1 repositories only, for now). `atelier-view` is a
-local web UI over both. `atelier` sets projects up (`init`, with rust,
-python, node and none stack profiles), checks a machine and a repository
-(`doctor`) and syncs code, issues and the ledger (`sync`). The orchestrator
-is next.
+local web UI over both, with an efficiency page comparing harnesses and
+models. Every CLI prints compact, tab-separated output when piped. `atelier`
+sets projects up (`init`, with rust, python, node and none stack profiles),
+checks a machine and a repository (`doctor`) and syncs code, issues and the
+ledger (`sync`). The orchestrator is next.
 
 ## The three layers
 
@@ -24,7 +26,8 @@ is next.
    states land here.
 
 An orchestrator (planned) drives jj and calls `ledger`. The ledger itself
-orchestrates nothing. Details are in [docs/architecture.md](docs/architecture.md),
+orchestrates nothing. The design and the tools it reuses fit on one page:
+[docs/design.md](docs/design.md). Details are in [docs/architecture.md](docs/architecture.md),
 [docs/ledger-spec.md](docs/ledger-spec.md) and [docs/decisions/](docs/decisions/).
 
 ## Repo map
@@ -36,6 +39,7 @@ crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
 crates/atelier/         the atelier CLI: init, doctor, sync
+crates/cliout/          output formats shared by the CLIs (human, json, compact)
 templates/              stack profiles, project templates, tested tool versions
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests

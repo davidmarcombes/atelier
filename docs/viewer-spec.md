@@ -68,11 +68,12 @@ never a 500). The home page shows the same box in place of the tile.
 |-------|---------|
 | `/` | one tile per source |
 | `/ledger` | groups with candidate counts and last activity, text filter; ungrouped candidates |
-| `/ledger/group/<g>` | timeline of events; gate chips (pass/fail/…); decisions with reasons; for `bug:<id>`, a link to the issue |
+| `/ledger/group/<g>` | comparison table (one row per recorded attempt: harness, model, gates, decision, tokens in/out/cached, turns, cost, duration); timeline of events; gate chips (pass/fail/…); decisions with reasons; for `bug:<id>`, a link to the issue |
 | `/ledger/cand/<tree>` | meta (blob values viewable), attestations with logs, decisions, resulting commit, diff against the base |
 | `/ledger/blob/<oid>` | a blob, only if a ledger event references it |
 | `/ledger/why?commit=<rev>` | commit → decision → candidate → gates → meta |
 | `/ledger/status` | unsynced event count, conflicts |
+| `/ledger/efficiency` | `ledger::stats` buckets (see Efficiency); `/efficiency` redirects here with its query string |
 | `/issues` | list; filters `status`, `type`, `prio`, `state`, `q` (text) |
 | `/issues/ready` | the ready queue |
 | `/issues/<id>` | body, comments, labels, relations with statuses, ledger group link |
@@ -82,6 +83,18 @@ never a 500). The home page shows the same box in place of the tile.
 | `/issues/pick`, `/pick/chip`, `/pick/none` | htmx fragments for the form's title-search pickers |
 | `/events` | Server-Sent Events (see Live updates) |
 | `/static/<file>` | embedded htmx, SSE extension, CSS |
+
+**Efficiency.** `/ledger/efficiency?by=K&by=K&from=D&to=D&prefix=P` buckets
+attempts with `ledger::stats` (ADR 0034) by up to three keys (default
+`harness`, `model`; `by=` empty means one bucket), recorded from `from` to
+`to` inclusive (default: the last 30 days) in groups starting with `prefix`.
+Columns: candidates, gates passed, promoted, median and p90 of
+`tokens_in+tokens_out`, median `cost_usd`, median `duration_s`. Each value
+shows how many candidates had it, e.g. `(12/30)`, and its tooltip says
+"cost known for 12/30 (1 not a number)". "Gates passed" also requires every
+gate with `required_for_promote = true` in `.atelier/gates.toml`. The home
+ledger tile adds the median `cost_usd` of promoted candidates among those
+recorded in the last 30 days, with how many had a cost.
 
 **Diff base.** A candidate's diff is against the tip of the branch `main`, or
 `master` if there is no `main` (`ledger::query::main_base`). Diffs are unified,

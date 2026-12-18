@@ -73,10 +73,18 @@ events (with group and meta), the attestations, and who promoted it.
 | `crates/issues` | implemented: planning on top of git-bug (relations, ready queue, validated labels), `issues-spec.md`, ADR 0025; SHA-1 repositories only |
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
 | `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
+| `crates/cliout` | implemented: output formats shared by the three CLIs (`--format human\|json\|compact`); `cli-conventions.md`, ADR 0035 |
 | `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032 |
 | orchestrator | **planned**: drives jj, agents and checks, calls `ledger` and `issues`, triggers sync (ledger and `git bug pull`/`push`) |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
+
+**Measuring agents** is a convention too: callers set well-known meta keys on
+`record` (`harness`, `model`, `base`, tokens, `cost_usd`, `duration_s`;
+`ledger-spec.md` §3, ADR 0033), and `ledger stats` buckets candidates by any
+of them against gates and decisions [ADR 0034]. The ledger warns about a
+malformed key but never interprets one; the viewer's `/ledger/efficiency`
+page shows the same numbers.
 
 **Issues ↔ ledger** is a convention, not a dependency: candidates for an
 issue are recorded with `ledger record --group bug:<short-id>` [ADR 0025].
@@ -94,3 +102,22 @@ crate and never parses their files itself. Its only write is creating an issue
 through `issues::api`. The tools don't know it exists. The orchestrator will
 publish live status as ephemeral files under `<git-common-dir>/atelier/runtime/`
 (`runtime-spec.md`); anything durable it produces goes to the ledger.
+
+## Planned: orchestrator
+
+Not built; recorded here so the data recorded today fits it.
+
+- **Harness profiles.** A harness is data, like a stack profile: a TOML file
+  naming the agent CLI and its version range, the arguments, the system prompt
+  and tool set, and how to read its token and cost counts. Its id
+  (`claude-code@2.3/atelier-min-v1`: agent, version, config name) is what the
+  orchestrator records as the `harness` meta key. Changing a profile's
+  content means a new config name, so stats never mix two configurations.
+- **Bench mode.** Replay closed issues to compare harnesses and models: for
+  each issue, start a workspace at the `base` recorded on its promoted
+  candidate, run each harness × model in the matrix, record the candidates in
+  the group `bench:<run-name>` (not `bug:<id>`, so they never compete with
+  real work), run the gates, then delete them all. Compare with
+  `ledger stats --group-prefix bench:<run-name> --by harness --by model …` or
+  `/ledger/efficiency?prefix=bench:<run-name>`. Candidates without a `base`
+  can't be replayed, which is why `ledger record` warns about it.

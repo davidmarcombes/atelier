@@ -126,6 +126,33 @@ The same delete, written to settle a conflict with the promote above:
   implemented yet), v1 may still change in place, through an ADR. ADRs 0017
   and 0018 did this.
 
+### Well-known meta keys [0033]
+
+`meta` is free-form. These keys are a convention, not part of the schema: the
+ledger stores any key, warns about a malformed well-known one, never rejects
+it. `ledger::wellknown` has typed accessors and `validate`; storage and sync
+don't use it. Set them on `record`; callers that learn a value later (tokens,
+cost) record once the run is over.
+
+| Key | Value | Meaning |
+|-----|-------|---------|
+| `harness` | `agent@version/config`, no spaces | agent CLI, version and config, e.g. `claude-code@2.3/atelier-min-v1` |
+| `model` | text | model id as reported by the agent |
+| `base` | commit id (hex) | commit the candidate was started from |
+| `tokens_in` | count (digits) | input tokens, excluding cache reads |
+| `tokens_cached` | count | cache-read input tokens |
+| `tokens_out` | count | output tokens |
+| `turns` | count | agent turns / model calls |
+| `cost_usd` | decimal (`digits[.digits]`) | cost in USD, as reported or computed by the caller |
+| `duration_s` | decimal | wall-clock seconds to produce the candidate |
+| `prompt` | blob (`@path`) | the task prompt |
+| `policy` | blob | the gate policy used |
+
+`record` warns when a well-known key is malformed (`malformed`), is a blob
+where text is expected (`is-a-blob`) or the reverse (`not-a-blob`), and when
+`base` is missing (`missing-base`: the candidate can't be replayed). The event
+is written anyway.
+
 ## 4. Derived state
 
 A candidate's state is computed, never stored:
@@ -252,8 +279,10 @@ syncs the ledger first.
 
 ## 8. CLI
 
-Global flags: `--json` prints exactly one JSON document on stdout; errors become
-`{"error": "..."}` with a non-zero exit. `--git-dir <PATH>` / `LEDGER_GIT_DIR`
+Global flags: `--format human|json|compact` (`docs/cli-conventions.md` [0035];
+default human on a terminal, else compact); `--json` is `--format json`: exactly
+one JSON document on stdout, errors become `{"error": {"kind", "message"}}`
+with a non-zero exit. `--git-dir <PATH>` / `LEDGER_GIT_DIR`
 sets the git dir. A `CANDIDATE` is any revision resolving to a tree.
 `--meta` is repeatable and takes `k=v`, `k=@path` (store the file as a blob)
 or `k=@@text` (a literal value starting with `@`).
@@ -270,10 +299,38 @@ or `k=@@text` (a literal value starting with `@`).
 | `why` | `COMMIT` (promote events with this commit, else candidates with its tree) | — |
 | `status` | `[--group G]` (pending count, last sync, conflicts, counts per state) | — |
 | `sync` | `[--remote R] [--offline]` | ledger commit, refs |
+| `stats` | `[--group G \| --group-prefix P] [--since T] [--until T] [--by KEY ..] [--require CHECK ..] [--sum\|--mean\|--median\|--p90 EXPR ..]` [0034] | — |
 | `gc` | `[--dry-run]` (drop local `refs/ledger/c/<tree>` for `deleted` candidates; conflicted ones are left alone; the next `sync` deletes them remotely) | refs |
 
 The read commands work from the cache, which is refreshed on open, plus
 `pending.jsonl`.
+
+### `stats` [0034]
+
+The unit is the attempt: one `record` event. Its tree supplies the checks and
+the decision (§4), so a tree recorded twice counts twice with the same
+outcome. Filters: `--group`, `--group-prefix`, `--since` (inclusive) and
+`--until` (exclusive) on the record's `at`; dates are `YYYY-MM-DD` (UTC;
+`--until` a date means up to the end of that day) or RFC 3339.
+
+- `--by KEY` (repeatable) buckets attempts by text meta values, or by the
+  pseudo keys `@group`, `@machine`, `@month` (`YYYY-MM`). An attempt without
+  the key lands in the `null` bucket. No `--by`: one bucket. Buckets sort by
+  key, `null` first.
+- Per bucket: `candidates`, `with_gates` (some check attested), `gates_passed`
+  (no check failed, at least one passed and every `--require` check passed),
+  `promoted`, `deleted`, `conflict`. A check's verdict is fail if any of its
+  attests is `fail` or `error`, else pass if any is `pass`, so it doesn't
+  depend on event order.
+- Aggregates: `--sum`, `--mean`, `--median` (mean of the two middle values),
+  `--p90` (nearest rank), each repeatable, over `EXPR` = `key[+key..]`.
+  Output order: sums, means, medians, p90s, each in command-line order. Each
+  value carries `n` (attempts with a number), `missing` (a key absent) and
+  `invalid` (not a number). Missing is never zero; `value` is `null` when
+  `n = 0`.
+
+The same computation is `ledger::stats::stats` in the library; the viewer's
+efficiency page calls it.
 
 ### JSON output
 
@@ -282,15 +339,47 @@ Fields appear in declaration order. Events keep their canonical §3 form; in
 
 | Command | Top-level shape |
 |---------|-----------------|
-| `init`, `record`, `attest`, `promote`, `delete` | `{"event": <event>}` |
+| `init`, `attest`, `promote`, `delete` | `{"event": <event>}` |
+| `record` | `{"event": <event>, "warnings": [{"key", "class", "message"}..]}` |
 | `log` | `{"events": [..], "conflicts": [..]}` (events newest first) |
 | `show` | `{"tree", "state", "recorded", "groups", "commits", "effective", "pinned", "conflict", "events"}` |
 | `why` | `{"commit", "via": "promote"\|"tree"\|null, "candidates": [<show>..]}` |
 | `status` | `{"machine", "group", "pending", "last_sync": {"at", "remote"}|null, "ledger", "remotes", "candidates": {state: n}, "pins", "conflicts"}` |
 | `sync` | `{"machine", "remote", "folded", "before", "after", "merge", "pushed", "pins_fetched", "pins_pushed", "pins_deleted_remotely", "conflicts"}` |
 | `gc` | `{"dry_run", "dropped": [tree..]}` |
+| `stats` | `{"filter": {"group", "group_prefix", "since", "until", "require"}, "by", "aggregates": [{"fn", "expr"}..], "buckets": [{"key": {k: v\|null}, "candidates", "with_gates", "gates_passed", "promoted", "deleted", "conflict", "values": [{"fn", "expr", "value", "n", "missing", "invalid"}..]}..]}` |
+| any, on error | `{"error": {"kind", "message"}}` |
+
+Error kinds are kebab-case and stable: `not-a-repo`, `not-initialized`,
+`already-initialized`, `unknown-candidate`, `invalid-meta`, `invalid-stats`,
+`lock-timeout`, `push-rejected`, `git-failed`, … (`Error::kind`).
 
 A conflict is `{"tree", "promoted_by": [id..], "deleted_by": [id..]}`.
+
+### Compact output
+
+Tab-separated, one record per line, no header (`docs/cli-conventions.md`).
+Trees and commits are cut to 8 hex digits, event ids are full ULIDs, absent
+values are `-`, booleans `0`/`1`.
+
+| Command | Lines |
+|---------|-------|
+| `init` | `machine id` |
+| `record` | `id tree group` |
+| `attest` | `id tree check outcome` |
+| `promote` | `id tree commit` |
+| `delete` | `id tree` |
+| `log` | `event id at machine op tree detail pending`, then `conflict tree promote-ids delete-ids` |
+| `show` | `candidate tree state groups commits pinned`, its `event` lines, its `conflict` line |
+| `why` | `via promote\|tree\|-`, then the `show` lines of each candidate |
+| `status` | key/value: `machine`, `group`, `pending`, `last_sync`, `last_sync_remote`, `ledger`, `remote.<r>`, `state.<s>`, `pins`; then `conflict` lines |
+| `sync` | key/value: `folded`, `remote`, `merge`, `pushed`, `pins_fetched`, `pins_pushed`, `pins_deleted_remotely`, `ledger`; then `conflict` lines |
+| `gc` | `tree` per dropped pin |
+| `stats` | `by-values.. candidates with_gates gates_passed promoted deleted conflict`, then `value n missing invalid` per aggregate |
+
+`detail` is the group (record), `check=outcome` (attest), the commit
+(promote) or the reason (delete). `record` warnings go to stderr as
+`warning<TAB>class<TAB>message`; errors as `error<TAB>kind<TAB>message`.
 
 Ledger commits are written as `ledger <machine-id@ledger.invalid>`, not as the
 user, and their messages say what they did (`ledger: fold N event(s) from M`,

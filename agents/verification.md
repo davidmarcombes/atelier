@@ -11,6 +11,8 @@ Fuzzing needs nightly and is run on demand.
 | same | state, effective decisions, commits and conflicts follow spec §4 exactly |
 | same | resolving every id a conflict lists settles it (ADR 0027) |
 | same | every event round-trips through JSONL; corrupt input never panics |
+| same | `stats` buckets partition the attempts; aggregates never count a missing or invalid value; stats don't depend on interleaving |
+| same | well-known parsers never panic and read back any count; `validate` flags `missing-base` exactly when `base` is absent |
 | `crates/issues/tests/properties.rs` | `ready` is exactly spec §5, sorted by prio, age, id |
 | same | `unblocked_by_closing(x)` is exactly what closing `x` unblocks |
 | same | `would_cycle` matches reachability; `cycles` finds every cyclic graph, and only real cycles |

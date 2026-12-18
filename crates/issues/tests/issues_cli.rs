@@ -348,7 +348,7 @@ fn ready_start_close_flow() {
     assert_eq!(shorts(&r.ok(&["ready"])["issues"]), [s(&b), s(&c), s(&d)]);
     r.fails(6, &["start", &a]);
 
-    let human = r.run(&["ready"]);
+    let human = r.run(&["--format", "human", "ready"]);
     assert_eq!(human.code, 0);
     assert!(human.stdout.starts_with(&s(&b)), "{}", human.stdout);
 }
@@ -459,7 +459,7 @@ fn lint_reports_manual_edits() {
     );
     assert_eq!(doc["warnings"][0]["code"], "unknown-label");
 
-    let human = r.run(&["lint"]);
+    let human = r.run(&["--format", "human", "lint"]);
     assert_eq!(human.code, 1);
     assert!(
         human.stdout.contains("3 issues, 5 errors, 1 warnings"),
@@ -495,10 +495,103 @@ fn tree_shows_hierarchy_and_chains() {
     assert_eq!(doc["blocks"]["children"].as_array().unwrap().len(), 0);
     assert_eq!(shorts(&r.ok(&["tree", &a])["blocks"]["children"]), [s(&b)]);
 
-    let human = r.run(&["tree", &b]);
+    let human = r.run(&["--format", "human", "tree", &b]);
     assert!(
         human.stdout.contains(&format!("* {}", s(&b))),
         "{}",
         human.stdout
     );
+}
+
+/// Compact output (docs/cli-conventions.md) of every command, as `insta`
+/// snapshots. Random git-bug ids become `<A>`, `<B>`…; the identity and the
+/// git-bug version become placeholders too.
+#[test]
+fn compact_output_of_every_command() {
+    let Some(r) = repo("compact") else { return };
+    r.identity();
+    let a = r.new_issue(
+        "Parser bug",
+        &[
+            "--type",
+            "bug",
+            "--prio",
+            "0",
+            "--body",
+            "Body\twith tab\nand newline",
+        ],
+    );
+    let c = r.new_issue("Export", &["--type", "epic", "--prio", "2"]);
+    let b = r.new_issue(
+        "CSV export",
+        &[
+            "--type",
+            "feat",
+            "--prio",
+            "1",
+            "--blocked-by",
+            &a,
+            "--parent",
+            &c,
+        ],
+    );
+    let init = r.ok(&["init"]);
+    let new_args = ["new", "Docs", "--type", "chore", "--prio", "3"];
+    let new = r.run(&new_args);
+    let d = new.stdout.trim().to_owned();
+    let mut known: Vec<(String, String)> = vec![(d.clone(), "<D>".to_owned())];
+    for (id, p) in [(&a, "<A>"), (&b, "<B>"), (&c, "<C>")] {
+        known.push((id.clone(), p.to_owned()));
+        known.push((s(id), p.to_owned()));
+    }
+    for key in ["id", "short", "name"] {
+        let v = init["identity"][key].as_str().unwrap().to_owned();
+        known.push((v, format!("<IDENTITY-{}>", key.to_uppercase())));
+    }
+    known.push((
+        init["git_bug"]["version"].as_str().unwrap().to_owned(),
+        "<VERSION>".into(),
+    ));
+    let norm = |text: &str| {
+        let mut t = text.to_owned();
+        for (v, p) in &known {
+            t = t.replace(v.as_str(), p);
+        }
+        t
+    };
+    let compact = |args: &[&str]| {
+        let run = r.run(args);
+        format!(
+            "$ issues {}  [exit {}]\n{}{}",
+            norm(&args.join(" ")),
+            run.code,
+            norm(&run.stdout),
+            norm(&run.stderr)
+        )
+    };
+    let mut out = format!(
+        "$ issues {}  [exit {}]\n{}",
+        new_args.join(" "),
+        new.code,
+        norm(&new.stdout)
+    );
+    for args in [
+        &["init"][..],
+        &["ready"],
+        &["show", &s(&b)],
+        &["link", &s(&b), "--blocked-by", &s(&a)],
+        &["unlink", &s(&b), "--blocked-by", &s(&a)],
+        &["link", &s(&b), "--blocked-by", &s(&a)],
+        &["start", &s(&b)],
+        &["start", &s(&b)],
+        &["stop", &s(&b)],
+        &["tree", &s(&b)],
+        &["close", &s(&a), "--reason", "fixed"],
+        &["show", &s(&a)],
+        &["lint"],
+        &["show", "fffffff"],
+    ] {
+        out.push_str(&compact(args));
+    }
+    insta::assert_snapshot!("compact", out);
 }

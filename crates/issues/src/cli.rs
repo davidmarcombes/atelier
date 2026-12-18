@@ -1,5 +1,5 @@
-//! Command-line interface. Mirrors `docs/issues-spec.md` §4 (commands) and §5
-//! (JSON shapes). Each command loads the full listing once, resolves ids
+//! Command-line interface. Mirrors `docs/issues-spec.md` §4 (commands), §7
+//! (JSON shapes) and the compact output fields (docs/cli-conventions.md). Each command loads the full listing once, resolves ids
 //! locally, and passes only full ids to git-bug.
 
 use std::fmt::Write as _;
@@ -7,6 +7,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
+use cliout::{flag, push};
 use serde_json::{Value, json};
 
 use crate::api::{Issues, NewIssue};
@@ -20,12 +21,15 @@ use crate::{Error, Result};
 #[command(
     name = "issues",
     version,
-    about = "Planning on top of git-bug: relations, a ready queue, validated labels"
+    about = "Planning on top of git-bug: relations, a ready queue, validated labels",
+    disable_help_subcommand = true,
+    after_help = "Examples (more in `issues <command> --help`):
+  issues ready --limit 5
+  issues new \"Fix login timeout\" --type bug --prio 1 --blocked-by 3f2a91c"
 )]
 pub struct Cli {
-    /// Print one JSON document on stdout instead of human output.
-    #[arg(long, global = true)]
-    pub json: bool,
+    #[command(flatten)]
+    pub format: cliout::FormatArgs,
 
     /// Run as if started in PATH (any directory inside the repository).
     #[arg(short = 'C', global = true, value_name = "PATH")]
@@ -38,26 +42,43 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Check git-bug (installed, tested version) and that an identity exists.
+    #[command(after_help = "Examples:\n  issues init\n  issues -C ../other-repo init")]
     Init,
     /// Create an issue with validated labels; prints its id.
+    #[command(
+        after_help = "Examples:\n  issues new \"Fix login timeout\" --type bug --prio 1\n  issues new \"Split the parser\" --type chore --prio 2 --parent 9be0d4a -F notes.md"
+    )]
     New(NewArgs),
     /// An issue plus its computed relations.
+    #[command(after_help = "Examples:\n  issues show 3f2a91c\n  issues --json show 3f2")]
     Show(IdArg),
     /// Open, unblocked, not-in-progress, non-epic issues, most urgent first.
+    #[command(after_help = "Examples:\n  issues ready\n  issues ready --type bug --limit 3")]
     Ready(ReadyArgs),
     /// Add relation labels (refuses cycles).
+    #[command(
+        after_help = "Examples:\n  issues link 3f2a91c --blocked-by 9be0d4a\n  issues link 3f2a91c --parent 1c0ffee --found-in 77aa001"
+    )]
     Link(LinkArgs),
     /// Remove relation labels.
+    #[command(after_help = "Examples:\n  issues unlink 3f2a91c --blocked-by 9be0d4a")]
     Unlink(LinkArgs),
     /// Mark an issue in progress (`state:doing`).
+    #[command(after_help = "Examples:\n  issues start 3f2a91c")]
     Start(IdArg),
     /// Clear `state:doing`.
+    #[command(after_help = "Examples:\n  issues stop 3f2a91c")]
     Stop(IdArg),
     /// Close an issue; prints the issues this unblocks.
+    #[command(
+        after_help = "Examples:\n  issues close 3f2a91c\n  issues close 3f2a91c --reason \"fixed in main\""
+    )]
     Close(CloseArgs),
     /// Parent/child and blocking chains as indented trees.
+    #[command(after_help = "Examples:\n  issues tree 3f2a91c")]
     Tree(IdArg),
     /// Check label conventions and relations; exit 1 if there are errors.
+    #[command(after_help = "Examples:\n  issues lint")]
     Lint,
 }
 
@@ -151,22 +172,43 @@ fn parse_prio(s: &str) -> std::result::Result<Prio, String> {
         .ok_or_else(|| "expected 0, 1, 2 or 3".to_owned())
 }
 
-/// What a command produced: human text, the JSON document, the exit code.
+/// What a command produced: human text, the JSON document, compact lines
+/// (each ending in a newline), the exit code.
 #[derive(Debug)]
 pub struct Output {
     pub human: String,
     pub json: Value,
+    pub compact: String,
     pub exit: u8,
 }
 
 impl Output {
-    fn ok(human: String, json: Value) -> Output {
+    fn ok(human: String, json: Value, compact: String) -> Output {
         Output {
             human,
             json,
+            compact,
             exit: 0,
         }
     }
+}
+
+/// `-` or the prio number.
+fn prio_field(i: &Issue) -> String {
+    i.prio()
+        .map_or_else(|| "-".to_owned(), |p| p.get().to_string())
+}
+
+/// `<id7> <prio> <type> <title>`, as in `ready`.
+fn compact_issue(out: &mut String, tag: Option<&str>, i: &Issue) {
+    let mut f: Vec<String> = tag.map(str::to_owned).into_iter().collect();
+    f.extend([
+        i.short().to_owned(),
+        prio_field(i),
+        i.kind().map_or("-", Kind::as_str).to_owned(),
+        i.title.clone(),
+    ]);
+    push(out, &f);
 }
 
 impl Cli {
@@ -267,6 +309,7 @@ fn init(gb: &GitBug) -> Result<Output> {
             "git_bug": { "program": r.program, "version": r.version },
             "identity": { "id": id.id, "short": id.short, "name": id.name },
         }),
+        cliout::line(&[r.version.as_str(), &id.short, &id.name]) + "\n",
     ))
 }
 
@@ -298,6 +341,7 @@ fn new(gb: &GitBug, a: &NewArgs) -> Result<Output> {
     Ok(Output::ok(
         issue.short().to_owned(),
         json!({ "issue": summary(&issue) }),
+        format!("{}\n", issue.short()),
     ))
 }
 
@@ -356,9 +400,44 @@ fn show(gb: &GitBug, query: &str) -> Result<Output> {
     for c in &d.comments {
         let _ = write!(human, "\n\n--- {}\n{}", c.author, c.message);
     }
+    let mut compact = String::new();
+    push(
+        &mut compact,
+        &[
+            "issue",
+            issue.short(),
+            issue.status.as_str(),
+            issue.kind().map_or("-", Kind::as_str),
+            &prio_field(issue),
+            &issue.title,
+        ],
+    );
+    for l in &issue.labels {
+        push(&mut compact, &["label", l.as_str()]);
+    }
+    let kinds: [(&str, &[IssueRef]); 6] = [
+        ("blocked-by", &r.blocked_by),
+        ("blocks", &r.blocks),
+        ("parent", &r.parent),
+        ("children", &r.children),
+        ("found-in", &r.found_in),
+        ("discoveries", &r.discoveries),
+    ];
+    for (kind, refs) in kinds {
+        for x in refs {
+            push(&mut compact, &["rel", kind, &x.short, x.status.as_str()]);
+        }
+    }
+    if !d.body.is_empty() {
+        push(&mut compact, &["body", d.body.as_str()]);
+    }
+    for c in &d.comments {
+        push(&mut compact, &["comment", c.author.as_str(), &c.message]);
+    }
     Ok(Output::ok(
         human,
         json!({ "issue": doc, "relations": relations }),
+        compact,
     ))
 }
 
@@ -374,13 +453,18 @@ fn ready(gb: &GitBug, a: &ReadyArgs) -> Result<Output> {
         lines(&list)
     };
     let json: Vec<Value> = list.iter().map(|i| summary(i)).collect();
-    Ok(Output::ok(human, json!({ "issues": json })))
+    let mut compact = String::new();
+    for i in &list {
+        compact_issue(&mut compact, None, i);
+    }
+    Ok(Output::ok(human, json!({ "issues": json }), compact))
 }
 
 fn link(gb: &GitBug, a: &LinkArgs) -> Result<Output> {
     let g = load(gb)?;
     let issue = g.resolve(&a.id)?;
     let mut add: Vec<String> = Vec::new();
+    let mut present: Vec<String> = Vec::new();
     for (rel, query) in a.targets() {
         let target = g.resolve(query)?;
         if g.would_cycle(rel, &issue.id, &target.id) {
@@ -400,15 +484,27 @@ fn link(gb: &GitBug, a: &LinkArgs) -> Result<Output> {
             )));
         }
         let label = model::relation_label(rel, &target.id);
-        if !issue.has_label(&label) && !add.contains(&label) {
+        if issue.has_label(&label) {
+            if !present.contains(&label) {
+                present.push(label);
+            }
+        } else if !add.contains(&label) {
             add.push(label);
         }
     }
     gb.add_labels(&issue.id, &add)?;
     let updated = issue.with_changes(&add, &[]);
+    let mut compact = String::new();
+    for l in &add {
+        push(&mut compact, &["added", l.as_str()]);
+    }
+    for l in &present {
+        push(&mut compact, &["present", l.as_str()]);
+    }
     Ok(Output::ok(
         change_human(&updated, "added", &add),
         json!({ "issue": summary(&updated), "added": add }),
+        compact,
     ))
 }
 
@@ -426,9 +522,14 @@ fn unlink(gb: &GitBug, a: &LinkArgs) -> Result<Output> {
     }
     gb.remove_labels(&issue.id, &remove)?;
     let updated = issue.with_changes(&[], &remove);
+    let mut compact = String::new();
+    for l in &remove {
+        push(&mut compact, &["removed", l.as_str()]);
+    }
     Ok(Output::ok(
         change_human(&updated, "removed", &remove),
         json!({ "issue": summary(&updated), "removed": remove }),
+        compact,
     ))
 }
 
@@ -469,6 +570,7 @@ fn set_doing(gb: &GitBug, query: &str, doing: bool) -> Result<Output> {
     Ok(Output::ok(
         human,
         json!({ "issue": summary(&updated), "changed": changed }),
+        cliout::line(&[issue.short(), flag(changed)]) + "\n",
     ))
 }
 
@@ -479,6 +581,7 @@ fn close(gb: &GitBug, a: &CloseArgs) -> Result<Output> {
         return Ok(Output::ok(
             format!("{}: already closed", issue.short()),
             json!({ "issue": summary(issue), "changed": false, "unblocked": [] }),
+            cliout::line(&["closed", issue.short(), "0"]) + "\n",
         ));
     }
     if let Some(reason) = &a.reason {
@@ -499,10 +602,15 @@ fn close(gb: &GitBug, a: &CloseArgs) -> Result<Output> {
     if !unblocked.is_empty() {
         let _ = write!(human, "\nnow unblocked:\n{}", lines(&unblocked));
     }
+    let mut compact = cliout::line(&["closed", issue.short(), "1"]) + "\n";
+    for i in &unblocked {
+        push(&mut compact, &["unblocked", i.short(), &i.title]);
+    }
     let unblocked: Vec<Value> = unblocked.iter().map(|i| summary(i)).collect();
     Ok(Output::ok(
         human,
         json!({ "issue": summary(&updated), "changed": true, "unblocked": unblocked }),
+        compact,
     ))
 }
 
@@ -527,6 +635,27 @@ fn node_human(g: &Graph, n: &Node, mark: &str, depth: usize, out: &mut String) {
     }
 }
 
+/// `<section> <depth> <id7> <status> <is-target> <repeat> <title>`.
+fn node_compact(g: &Graph, section: &str, n: &Node, mark: &str, depth: usize, out: &mut String) {
+    let r = g.reference(&n.id);
+    let title = r.title.as_deref().unwrap_or("-");
+    push(
+        out,
+        &[
+            section,
+            &depth.to_string(),
+            &r.short,
+            r.status.as_str(),
+            flag(n.id == mark),
+            flag(n.repeat),
+            title,
+        ],
+    );
+    for c in &n.children {
+        node_compact(g, section, c, mark, depth + 1, out);
+    }
+}
+
 fn tree(gb: &GitBug, query: &str) -> Result<Output> {
     let g = load(gb)?;
     let issue = g.resolve(query)?;
@@ -535,17 +664,26 @@ fn tree(gb: &GitBug, query: &str) -> Result<Output> {
             "hierarchy",
             "hierarchy (parent > children)",
             g.hierarchy(&issue.id),
+            "hierarchy",
         ),
         (
             "blocked_by",
             "waits on (blocked-by)",
             g.blocked_by_tree(&issue.id),
+            "waits-on",
         ),
-        ("blocks", "waited on by (blocks)", g.blocks_tree(&issue.id)),
+        (
+            "blocks",
+            "waited on by (blocks)",
+            g.blocks_tree(&issue.id),
+            "waited-by",
+        ),
     ];
     let mut human = String::new();
+    let mut compact = String::new();
     let mut doc = json!({ "id": issue.id });
-    for (key, title, node) in &trees {
+    for (key, title, node, section) in &trees {
+        node_compact(&g, section, node, &issue.id, 0, &mut compact);
         if !human.is_empty() {
             human.push('\n');
         }
@@ -554,7 +692,7 @@ fn tree(gb: &GitBug, query: &str) -> Result<Output> {
         node_human(&g, node, &issue.id, 0, &mut human);
         doc[*key] = node_json(&g, node);
     }
-    Ok(Output::ok(human, doc))
+    Ok(Output::ok(human, doc, compact))
 }
 
 // ---------------------------------------------------------------- lint
@@ -572,6 +710,12 @@ fn lint(gb: &GitBug) -> Result<Output> {
     };
     let errors: Vec<Value> = findings.iter().filter(|f| f.error).map(to_json).collect();
     let warnings: Vec<Value> = findings.iter().filter(|f| !f.error).map(to_json).collect();
+    let mut compact = String::new();
+    for f in &findings {
+        let level = if f.error { "error" } else { "warning" };
+        let short = f.id.as_deref().map_or("-", model::short);
+        push(&mut compact, &[level, f.code, short, &f.message]);
+    }
     let mut human = String::new();
     for f in &findings {
         let level = if f.error { "error  " } else { "warning" };
@@ -587,6 +731,7 @@ fn lint(gb: &GitBug) -> Result<Output> {
     );
     Ok(Output {
         human,
+        compact,
         exit: u8::from(!errors.is_empty()),
         json: json!({ "errors": errors, "warnings": warnings }),
     })
@@ -600,5 +745,19 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_command_has_examples() {
+        for sub in Cli::command().get_subcommands() {
+            let help = sub
+                .get_after_help()
+                .map_or_else(String::new, ToString::to_string);
+            assert!(
+                help.starts_with("Examples:"),
+                "{} has no examples",
+                sub.get_name()
+            );
+        }
     }
 }

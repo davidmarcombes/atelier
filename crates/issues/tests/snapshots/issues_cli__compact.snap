@@ -1,0 +1,50 @@
+---
+source: crates/issues/tests/issues_cli.rs
+expression: out
+---
+$ issues new Docs --type chore --prio 3  [exit 0]
+<D>
+$ issues init  [exit 0]
+<VERSION>	<IDENTITY-SHORT>	<IDENTITY-NAME>
+$ issues ready  [exit 0]
+<A>	0	bug	Parser bug
+<D>	3	chore	Docs
+$ issues show <B>  [exit 0]
+issue	<B>	open	feat	1	CSV export
+label	blocked-by:<A>
+label	p:1
+label	parent:<C>
+label	type:feat
+rel	blocked-by	<A>	open
+rel	parent	<C>	open
+$ issues link <B> --blocked-by <A>  [exit 0]
+present	blocked-by:<A>
+$ issues unlink <B> --blocked-by <A>  [exit 0]
+removed	blocked-by:<A>
+$ issues link <B> --blocked-by <A>  [exit 0]
+added	blocked-by:<A>
+$ issues start <B>  [exit 0]
+<B>	1
+$ issues start <B>  [exit 0]
+<B>	0
+$ issues stop <B>  [exit 0]
+<B>	1
+$ issues tree <B>  [exit 0]
+hierarchy	0	<C>	open	0	0	Export
+hierarchy	1	<B>	open	1	0	CSV export
+waits-on	0	<B>	open	1	0	CSV export
+waits-on	1	<A>	open	0	0	Parser bug
+waited-by	0	<B>	open	1	0	CSV export
+$ issues close <A> --reason fixed  [exit 0]
+closed	<A>	1
+unblocked	<B>	CSV export
+$ issues show <A>  [exit 0]
+issue	<A>	closed	bug	0	Parser bug
+label	p:0
+label	type:bug
+rel	blocks	<B>	open
+body	Body\twith tab\nand newline
+comment	<IDENTITY-NAME>	fixed
+$ issues lint  [exit 0]
+$ issues show fffffff  [exit 5]
+error	not-found	no issue matches `fffffff`

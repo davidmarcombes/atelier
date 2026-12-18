@@ -1825,6 +1825,8 @@ name = "issues"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "cliout",
+ "insta",
  "proptest",
  "serde",
  "serde_json",

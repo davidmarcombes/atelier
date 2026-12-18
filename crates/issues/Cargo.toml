@@ -15,11 +15,13 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+cliout = { path = "../cliout" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+insta = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

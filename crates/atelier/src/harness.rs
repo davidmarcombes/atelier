@@ -366,6 +366,11 @@ impl Harnesses {
         self.map.keys().cloned().collect()
     }
 
+    /// Every profile, by name.
+    pub fn all(&self) -> impl Iterator<Item = &Harness> {
+        self.map.values()
+    }
+
     pub fn get(&self, name: &str) -> Result<&Harness> {
         self.map.get(name).ok_or_else(|| Error::UnknownHarness {
             name: name.to_owned(),

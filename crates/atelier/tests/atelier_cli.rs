@@ -544,6 +544,35 @@ fn doctor_reports_a_missing_tool() {
         !check["fix"].as_str().unwrap_or_default().is_empty(),
         "{check}"
     );
+
+    // "This machine" (ADR 0038): the OS, the process capabilities, and
+    // where each tool resolves.
+    let system: Vec<&Value> = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["area"] == "system")
+        .collect();
+    let level = |name: &str| {
+        system
+            .iter()
+            .find(|c| c["name"] == name)
+            .map(|c| c["level"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(level("os").as_deref(), Some("ok"));
+    for cap in ["detach", "cancel", "process trees"] {
+        assert_eq!(level(cap).as_deref(), Some("ok"), "{cap}: {system:?}");
+    }
+    assert_eq!(
+        level("sandbox claude-code-default").as_deref(),
+        Some("warn")
+    );
+    assert_eq!(level("which gitleaks").as_deref(), Some("error"));
+    assert!(
+        system
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("long paths"))
+    );
 }
 
 /// Copy the built-in profile `stack` into the user profile directory.

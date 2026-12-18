@@ -118,6 +118,156 @@ pub fn machine(tools: &[Tool], runner: &Runner, dir: &Path) -> Vec<Check> {
         .collect()
 }
 
+/// "This machine" (area `system`, ADR 0038): the OS, what atelier can do
+/// with processes here, sandboxing per harness profile, long paths, and
+/// where each tool resolves. Unavailable capabilities are warnings with
+/// the reason.
+pub fn system(
+    tools: &[Tool],
+    runner: &Runner,
+    dir: &Path,
+    root: Option<&Path>,
+    harnesses: Option<&crate::harness::Harnesses>,
+) -> Vec<Check> {
+    let mut out = vec![Check::new(
+        "system",
+        "os",
+        Level::Ok,
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    )];
+    for (name, cap) in crate::proc::capabilities() {
+        out.push(match cap {
+            Ok(how) => Check::new("system", name, Level::Ok, how),
+            Err(why) => Check::new("system", name, Level::Warn, format!("unavailable: {why}"))
+                .fix("see docs/runtime-spec.md, \"Platforms\""),
+        });
+    }
+    match harnesses {
+        Some(h) => {
+            for p in h.all() {
+                out.push(sandbox_check(p));
+            }
+        }
+        None => out.push(
+            Check::new(
+                "system",
+                "sandbox",
+                Level::Warn,
+                "harness profiles unreadable",
+            )
+            .fix("atelier run --harness <name> reports the profile error"),
+        ),
+    }
+    out.extend(long_paths(runner, dir, root));
+    for t in tools {
+        let name = format!("which {}", t.name);
+        out.push(match exec::resolve(t.program()) {
+            Ok(p) => Check::new("system", name, Level::Ok, p.display().to_string()),
+            Err(e) => {
+                let level = if t.required {
+                    Level::Error
+                } else {
+                    Level::Warn
+                };
+                Check::new("system", name, level, e.to_string()).fix(t.install.clone())
+            }
+        });
+    }
+    out
+}
+
+fn sandbox_check(h: &crate::harness::Harness) -> Check {
+    let name = format!("sandbox {}", h.name);
+    let Some(first) = h.wrap.first() else {
+        return Check::new(
+            "system",
+            name,
+            Level::Warn,
+            "unavailable: empty sandbox.wrap, the agent runs unsandboxed",
+        )
+        .fix("use or copy a sandboxed profile (templates/harnesses/examples/)");
+    };
+    match exec::resolve(first) {
+        Ok(p) => Check::new(
+            "system",
+            name,
+            Level::Ok,
+            format!("wrapped by {}", p.display()),
+        ),
+        Err(e) => Check::new("system", name, Level::Warn, format!("unavailable: {e}")).fix(
+            format!("install `{first}`, or don't use harness `{}` here", h.name),
+        ),
+    }
+}
+
+/// Paths over 260 characters: no limit on unix; on Windows both git's
+/// `core.longpaths` and the OS setting matter.
+fn long_paths(runner: &Runner, dir: &Path, root: Option<&Path>) -> Vec<Check> {
+    if !cfg!(windows) {
+        return vec![Check::new(
+            "system",
+            "long paths",
+            Level::Ok,
+            "no path length limit",
+        )];
+    }
+    let mut out = Vec::new();
+    let git = runner
+        .probe(
+            dir,
+            &exec::argv(&["git", "config", "--get", "core.longpaths"]),
+        )
+        .ok()
+        .filter(exec::Outcome::success)
+        .is_some_and(|o| o.stdout.trim() == "true");
+    out.push(if git {
+        Check::new(
+            "system",
+            "long paths (git)",
+            Level::Ok,
+            "core.longpaths=true",
+        )
+    } else {
+        Check::new(
+            "system",
+            "long paths (git)",
+            Level::Warn,
+            "core.longpaths is not set: git fails on paths over 260 characters",
+        )
+        .fix(if root.is_some() {
+            "git config core.longpaths true (atelier init does it)"
+        } else {
+            "git config --global core.longpaths true"
+        })
+    });
+    let os = runner
+        .probe(
+            dir,
+            &exec::argv(&[
+                "reg",
+                "query",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem",
+                "/v",
+                "LongPathsEnabled",
+            ]),
+        )
+        .ok()
+        .filter(exec::Outcome::success)
+        .is_some_and(|o| o.stdout.contains("0x1"));
+    out.push(if os {
+        Check::new("system", "long paths (os)", Level::Ok, "LongPathsEnabled=1")
+    } else {
+        Check::new(
+            "system",
+            "long paths (os)",
+            Level::Warn,
+            "Windows long paths are off: some tools fail on paths over 260 characters",
+        )
+        .fix("as administrator: New-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force")
+    });
+    out
+}
+
 /// The first line of an error message; `issues` errors carry their own fix
 /// on later lines, which atelier shows separately.
 pub fn first_line(e: &impl std::fmt::Display) -> String {

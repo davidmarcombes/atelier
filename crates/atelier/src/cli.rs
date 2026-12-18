@@ -621,6 +621,16 @@ impl Cli {
             });
         }
         let mut checks = doctor::machine(&tools, &runner, &dir);
+        let harnesses =
+            crate::harness::Harnesses::load(root.as_deref(), crate::harness::user_dir().as_deref())
+                .ok();
+        checks.extend(doctor::system(
+            &tools,
+            &runner,
+            &dir,
+            root.as_deref(),
+            harnesses.as_ref(),
+        ));
         let mut in_use = Vec::new();
         if let Some(root) = &root {
             checks.extend(doctor::repo(root, &profiles, &runner));
@@ -1299,18 +1309,18 @@ fn sync_compact(r: &sync::Report) -> String {
 
 fn doctor_human(checks: &[Check], errors: usize, warnings: usize) -> String {
     let mut h = String::new();
-    let _ = writeln!(h, "{:<8} {:<22} {:<6} detail", "area", "check", "status");
+    let _ = writeln!(h, "{:<8} {:<28} {:<6} detail", "area", "check", "status");
     for c in checks {
         let level = match c.level {
             Level::Ok => "ok",
             Level::Warn => "warn",
             Level::Error => "ERROR",
         };
-        let _ = writeln!(h, "{:<8} {:<22} {:<6} {}", c.area, c.name, level, c.detail);
+        let _ = writeln!(h, "{:<8} {:<28} {:<6} {}", c.area, c.name, level, c.detail);
         if let Some(fix) = &c.fix
             && c.level != Level::Ok
         {
-            let _ = writeln!(h, "{:<8} {:<22} {:<6} fix: {fix}", "", "", "");
+            let _ = writeln!(h, "{:<8} {:<28} {:<6} fix: {fix}", "", "", "");
         }
     }
     let _ = writeln!(h, "{errors} error(s), {warnings} warning(s)");

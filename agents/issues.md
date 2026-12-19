@@ -41,6 +41,9 @@ or `git bug termui` only to read or edit text (title, body, comments).
    the **full** id. An unknown id makes git-bug act on the `select`ed bug.
 5. Don't run `git bug pull`, `git bug push` or `git bug bug select`. Syncing
    belongs to the orchestrator.
+6. `state:review` means a candidate waits for a human decision
+   (`docs/review-spec.md`). Don't set, clear or work around it; atelier and
+   the reviewer manage it.
 
 ## Exit codes
 

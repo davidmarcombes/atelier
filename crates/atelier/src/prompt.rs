@@ -187,6 +187,7 @@ mod tests {
             kinds: vec![Kind::Bug],
             prios: vec![],
             doing: false,
+            review: false,
             blocked_by: vec![],
             parents: vec![],
             found_in: vec![],

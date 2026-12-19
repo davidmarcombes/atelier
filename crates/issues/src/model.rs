@@ -79,8 +79,26 @@ impl fmt::Display for Relation {
     }
 }
 
-/// The only `state:` value.
+/// `state:doing`: an agent or a person is working on it.
 pub const DOING: &str = "state:doing";
+/// `state:review`: a candidate waits for a human decision (ADR 0040).
+pub const REVIEW: &str = "state:review";
+
+/// Where an open issue is in its work, besides open/closed. At most one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Doing,
+    Review,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            State::Doing => DOING,
+            State::Review => REVIEW,
+        }
+    }
+}
 
 /// One label, classified.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +106,7 @@ pub enum Label {
     Kind(Kind),
     Prio(Prio),
     Doing,
+    Review,
     Relation(Relation, String),
     /// A known prefix with a bad value, e.g. `p:7` or `parent:abc`.
     Invalid {
@@ -129,7 +148,8 @@ impl Label {
                 .and_then(Prio::new)
                 .map_or_else(|| invalid("priority must be 0, 1, 2 or 3"), Label::Prio),
             "state" if value == "doing" => Label::Doing,
-            "state" => invalid("the only state is `state:doing`"),
+            "state" if value == "review" => Label::Review,
+            "state" => invalid("the states are `state:doing` and `state:review`"),
             _ => match Relation::ALL.into_iter().find(|r| r.prefix() == prefix) {
                 Some(rel) if is_full_id(value) => Label::Relation(rel, value.to_owned()),
                 Some(_) => invalid("relation labels need a full 64-hex issue id"),
@@ -167,6 +187,8 @@ pub struct Issue {
     pub kinds: Vec<Kind>,
     pub prios: Vec<Prio>,
     pub doing: bool,
+    /// `state:review`.
+    pub review: bool,
     pub blocked_by: Vec<String>,
     pub parents: Vec<String>,
     pub found_in: Vec<String>,
@@ -189,6 +211,7 @@ impl Issue {
             kinds: Vec::new(),
             prios: Vec::new(),
             doing: false,
+            review: false,
             blocked_by: Vec::new(),
             parents: Vec::new(),
             found_in: Vec::new(),
@@ -210,6 +233,7 @@ impl Issue {
             kinds: Vec::new(),
             prios: Vec::new(),
             doing: false,
+            review: false,
             blocked_by: Vec::new(),
             parents: Vec::new(),
             found_in: Vec::new(),
@@ -222,6 +246,7 @@ impl Issue {
                 Label::Kind(k) => issue.kinds.push(k),
                 Label::Prio(p) => issue.prios.push(p),
                 Label::Doing => issue.doing = true,
+                Label::Review => issue.review = true,
                 Label::Relation(rel, id) => issue.relation_mut(rel).push(id),
                 Label::Invalid { label, reason } => issue.invalid.push((label, reason)),
                 Label::Other(l) => issue.other.push(l),
@@ -282,6 +307,14 @@ impl Issue {
 
     pub fn is_open(&self) -> bool {
         self.status == Status::Open
+    }
+
+    /// The state labels it carries (both only when `lint` would complain).
+    pub fn states(&self) -> Vec<State> {
+        [(self.doing, State::Doing), (self.review, State::Review)]
+            .into_iter()
+            .filter_map(|(on, s)| on.then_some(s))
+            .collect()
     }
 
     pub fn short(&self) -> &str {
@@ -356,6 +389,7 @@ mod tests {
         assert_eq!(Label::parse("type:feat"), Label::Kind(Kind::Feat));
         assert_eq!(Label::parse("p:0"), Label::Prio(Prio(0)));
         assert_eq!(Label::parse("state:doing"), Label::Doing);
+        assert_eq!(Label::parse("state:review"), Label::Review);
         assert_eq!(
             Label::parse(&format!("blocked-by:{A}")),
             Label::Relation(Relation::BlockedBy, A.to_owned())

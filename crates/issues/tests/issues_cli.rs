@@ -330,10 +330,21 @@ fn ready_start_close_flow() {
     assert_eq!(shorts(&r.ok(&["ready"])["issues"]), [s(&a), s(&d)]);
     assert_eq!(r.ok(&["stop", &s(&b)])["issue"]["doing"], false);
 
-    r.ok(&["start", &a]);
+    // doing → review: ready skips it, start refuses it, stop clears it
+    r.ok(&["start", &s(&b)]);
+    let doc = r.ok(&["review", &s(&b)]);
+    assert_eq!(doc["issue"]["doing"], false);
+    assert_eq!(doc["issue"]["review"], true);
+    assert_eq!(r.ok(&["review", &s(&b)])["changed"], false);
+    assert_eq!(shorts(&r.ok(&["ready"])["issues"]), [s(&a), s(&d)]);
+    r.fails(6, &["start", &s(&b)]);
+    assert_eq!(r.ok(&["stop", &s(&b)])["issue"]["review"], false);
+
+    r.ok(&["review", &a]);
     let doc = r.ok(&["close", &s(&a), "--reason", "fixed in abc123"]);
     assert_eq!(doc["issue"]["status"], "closed");
     assert_eq!(doc["issue"]["doing"], false);
+    assert_eq!(doc["issue"]["review"], false);
     assert_eq!(shorts(&doc["unblocked"]), [s(&c)]);
     assert_eq!(r.ok(&["close", &a])["changed"], false);
 

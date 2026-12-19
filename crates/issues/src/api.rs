@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::gitbug::GitBug;
 use crate::graph::{Graph, Relations};
-use crate::model::{self, Issue, Kind, Prio, Relation};
+use crate::model::{self, Issue, Kind, Prio, Relation, State};
 use crate::{Error, Result};
 
 /// The current git-bug identity.
@@ -163,35 +163,66 @@ impl Issues {
         Ok(issue.relabel(labels))
     }
 
-    /// `issues start` (`doing`) / `issues stop`: add or remove `state:doing`
-    /// on the issue `query` resolves to in `graph`. Returns the issue as it
-    /// is now and whether anything changed. Starting a closed issue is
-    /// [`Error::Invalid`]; both directions are idempotent.
+    /// `issues start` (`doing`) / `issues stop`: [`Issues::set_state`] with
+    /// `state:doing` or no state.
     pub fn set_doing(&self, graph: &Graph, query: &str, doing: bool) -> Result<(Issue, bool)> {
+        self.set_state(graph, query, doing.then_some(State::Doing))
+    }
+
+    /// Put the issue `query` resolves to in `graph` in state `want` (`None`:
+    /// no state), removing the other state label. Returns the issue as it is
+    /// now and whether anything changed. Idempotent. A state on a closed
+    /// issue is [`Error::Invalid`], and so is `doing` on an issue waiting for
+    /// review: a human decides first (ADR 0040).
+    pub fn set_state(
+        &self,
+        graph: &Graph,
+        query: &str,
+        want: Option<State>,
+    ) -> Result<(Issue, bool)> {
         let issue = graph.resolve(query)?;
-        if doing && !issue.is_open() {
+        if want.is_some() && !issue.is_open() {
             return Err(Error::Invalid(format!("{} is closed", issue.short())));
         }
-        let label = vec![model::DOING.to_owned()];
-        if issue.doing == doing {
+        if want == Some(State::Doing) && issue.review {
+            return Err(Error::Invalid(format!(
+                "{} is waiting for review: land, reject or revise its candidate first",
+                issue.short()
+            )));
+        }
+        let has = |s: State| issue.has_label(s.label());
+        let add: Vec<String> = want
+            .filter(|s| !has(*s))
+            .map(|s| s.label().to_owned())
+            .into_iter()
+            .collect();
+        let remove: Vec<String> = [State::Doing, State::Review]
+            .into_iter()
+            .filter(|s| Some(*s) != want && has(*s))
+            .map(|s| s.label().to_owned())
+            .collect();
+        if add.is_empty() && remove.is_empty() {
             return Ok((issue.clone(), false));
         }
-        let changed = if doing {
-            self.gb.add_labels(&issue.id, &label)
-        } else {
-            self.gb.remove_labels(&issue.id, &label)
-        };
-        let (added, removed): (&[String], &[String]) =
-            if doing { (&label, &[]) } else { (&[], &label) };
+        let changed = self
+            .gb
+            .add_labels(&issue.id, &add)
+            .and_then(|()| self.gb.remove_labels(&issue.id, &remove));
+        let updated = issue.with_changes(&add, &remove);
         match changed {
-            Ok(()) => Ok((issue.with_changes(added, removed), true)),
+            Ok(()) => Ok((updated, true)),
             // Another process got there first (two jobs on one issue): git-bug
-            // refuses a label change that changes nothing. Fine if the label
-            // is now as wanted.
+            // refuses a label change that changes nothing. Fine if the labels
+            // are now as wanted.
             Err(e) => {
                 let now = self.gb.show(&issue.id)?;
-                if now.issue.labels().iter().any(|l| l == model::DOING) == doing {
-                    Ok((issue.with_changes(added, removed), false))
+                let labels = now.issue.labels();
+                let on = |s: State| labels.iter().any(|l| l == s.label());
+                if [State::Doing, State::Review]
+                    .into_iter()
+                    .all(|s| on(s) == (Some(s) == want))
+                {
+                    Ok((updated, false))
                 } else {
                     Err(e)
                 }

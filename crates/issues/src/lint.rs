@@ -1,7 +1,7 @@
 //! Pure: checks label conventions and relations (spec §4, `lint`).
 
 use crate::graph::Graph;
-use crate::model::{self, Relation};
+use crate::model::{self, Issue, Relation};
 
 /// One lint finding (spec §4, `lint`).
 #[derive(Debug, Clone)]
@@ -10,6 +10,21 @@ pub struct Finding {
     pub code: &'static str,
     pub id: Option<String>,
     pub message: String,
+}
+
+/// Problems with an issue's `state:` labels, as (code, message).
+fn state_problems(i: &Issue) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if i.doing && !i.is_open() {
+        out.push(("doing-closed", "state:doing on a closed issue"));
+    }
+    if i.review && !i.is_open() {
+        out.push(("review-closed", "state:review on a closed issue"));
+    }
+    if i.doing && i.review {
+        out.push(("duplicate-state", "both state:doing and state:review"));
+    }
+    out
 }
 
 /// Every lint finding for a set of issues, errors and warnings mixed.
@@ -83,13 +98,8 @@ pub fn findings(g: &Graph) -> Vec<Finding> {
                 }
             }
         }
-        if i.doing && !i.is_open() {
-            push(
-                true,
-                "doing-closed",
-                id,
-                "state:doing on a closed issue".to_owned(),
-            );
+        for (code, message) in state_problems(i) {
+            push(true, code, id, message.to_owned());
         }
     }
     for rel in Relation::ALL {
@@ -168,6 +178,7 @@ mod tests {
                     l("type:bug"),
                     l("p:0"),
                     l("state:doing"),
+                    l("state:review"),
                     l("status:open"),
                     l("p:9"),
                 ],
@@ -210,10 +221,12 @@ mod tests {
                 ("dangling-relation", l("d")),
                 ("doing-closed", l("c")),
                 ("duplicate-prio", l("a")),
+                ("duplicate-state", l("c")),
                 ("duplicate-type", l("b")),
                 ("invalid-label", l("c")),
                 ("missing-prio", l("b")),
                 ("multiple-parents", l("f")),
+                ("review-closed", l("c")),
                 ("self-relation", l("e")),
                 ("unknown-label", l("c")),
             ]

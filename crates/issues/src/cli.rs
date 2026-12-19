@@ -14,7 +14,7 @@ use crate::api::{Issues, NewIssue};
 use crate::gitbug::{GitBug, Status};
 use crate::graph::{Graph, IssueRef, Node};
 use crate::lint::{self, Finding};
-use crate::model::{self, DOING, Issue, Kind, Prio, Relation};
+use crate::model::{self, Issue, Kind, Prio, Relation, State};
 use crate::{Error, Result};
 
 #[derive(Debug, Parser)]
@@ -63,10 +63,13 @@ pub enum Command {
     /// Remove relation labels.
     #[command(after_help = "Examples:\n  issues unlink 3f2a91c --blocked-by 9be0d4a")]
     Unlink(LinkArgs),
-    /// Mark an issue in progress (`state:doing`).
+    /// Mark an issue in progress (`state:doing`); refuses one waiting for review.
     #[command(after_help = "Examples:\n  issues start 3f2a91c")]
     Start(IdArg),
-    /// Clear `state:doing`.
+    /// Mark an issue waiting for a human review of its candidate (`state:review`).
+    #[command(after_help = "Examples:\n  issues review 3f2a91c")]
+    Review(IdArg),
+    /// Clear `state:doing` or `state:review`.
     #[command(after_help = "Examples:\n  issues stop 3f2a91c")]
     Stop(IdArg),
     /// Close an issue; prints the issues this unblocks.
@@ -231,8 +234,9 @@ impl Cli {
             Command::Ready(a) => ready(&gb, a),
             Command::Link(a) => link(&gb, a),
             Command::Unlink(a) => unlink(&gb, a),
-            Command::Start(a) => set_doing(&gb, &a.id, true),
-            Command::Stop(a) => set_doing(&gb, &a.id, false),
+            Command::Start(a) => set_state(&gb, &a.id, Some(State::Doing)),
+            Command::Review(a) => set_state(&gb, &a.id, Some(State::Review)),
+            Command::Stop(a) => set_state(&gb, &a.id, None),
             Command::Close(a) => close(&gb, a),
             Command::Tree(a) => tree(&gb, &a.id),
             Command::Lint => lint(&gb),
@@ -262,6 +266,7 @@ pub fn summary(i: &Issue) -> Value {
         "type": i.kind().map(Kind::as_str),
         "prio": i.prio().map(Prio::get),
         "doing": i.doing,
+        "review": i.review,
         "labels": i.labels,
         "created": i.created_time,
         "author": i.author,
@@ -273,7 +278,11 @@ fn line(i: &Issue) -> String {
         .prio()
         .map_or_else(|| "p-".to_owned(), |p| format!("p{}", p.get()));
     let kind = i.kind().map_or("-", Kind::as_str);
-    let doing = if i.doing { "  [doing]" } else { "" };
+    let doing = match (i.doing, i.review) {
+        (true, _) => "  [doing]",
+        (false, true) => "  [review]",
+        (false, false) => "",
+    };
     format!(
         "{}  {:<6}  {prio}  {kind:<5}  {}{doing}",
         i.short(),
@@ -542,15 +551,17 @@ fn change_human(issue: &Issue, verb: &str, labels: &[String]) -> String {
     }
 }
 
-fn set_doing(gb: &GitBug, query: &str, doing: bool) -> Result<Output> {
+fn set_state(gb: &GitBug, query: &str, want: Option<State>) -> Result<Output> {
     let g = load(gb)?;
-    let (updated, changed) = Issues::from_git_bug(gb.clone()).set_doing(&g, query, doing)?;
+    let (updated, changed) = Issues::from_git_bug(gb.clone()).set_state(&g, query, want)?;
     let issue = &updated;
-    let human = match (changed, doing) {
-        (false, true) => format!("{}: already in progress", issue.short()),
-        (false, false) => format!("{}: not in progress", issue.short()),
-        (true, true) => format!("{}: started", issue.short()),
-        (true, false) => format!("{}: stopped", issue.short()),
+    let human = match (changed, want) {
+        (false, Some(State::Doing)) => format!("{}: already in progress", issue.short()),
+        (false, Some(State::Review)) => format!("{}: already waiting for review", issue.short()),
+        (false, None) => format!("{}: not in progress", issue.short()),
+        (true, Some(State::Doing)) => format!("{}: started", issue.short()),
+        (true, Some(State::Review)) => format!("{}: waiting for review", issue.short()),
+        (true, None) => format!("{}: stopped", issue.short()),
     };
     Ok(Output::ok(
         human,
@@ -572,11 +583,11 @@ fn close(gb: &GitBug, a: &CloseArgs) -> Result<Output> {
     if let Some(reason) = &a.reason {
         gb.comment(&issue.id, reason)?;
     }
-    let remove: Vec<String> = if issue.doing {
-        vec![DOING.to_owned()]
-    } else {
-        Vec::new()
-    };
+    let remove: Vec<String> = issue
+        .states()
+        .into_iter()
+        .map(|s| s.label().to_owned())
+        .collect();
     gb.remove_labels(&issue.id, &remove)?;
     gb.set_status(&issue.id, Status::Closed)?;
 

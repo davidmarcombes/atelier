@@ -165,13 +165,13 @@ impl Graph {
         !self.open_blockers(issue).is_empty()
     }
 
-    /// The ready queue (spec §5): open, not `state:doing`, not an epic, every
+    /// The ready queue (spec §5): open, no `state:` label, not an epic, every
     /// `blocked-by` target closed. Sorted by `p:`, then creation time.
     pub fn ready(&self, kind: Option<Kind>) -> Vec<&Issue> {
         let mut out: Vec<&Issue> = self
             .issues
             .iter()
-            .filter(|i| i.is_open() && !i.doing && !i.is_epic() && !self.is_blocked(i))
+            .filter(|i| i.is_open() && !i.doing && !i.review && !i.is_epic() && !self.is_blocked(i))
             .filter(|i| kind.is_none_or(|k| i.kinds.contains(&k)))
             .collect();
         out.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
@@ -367,13 +367,14 @@ mod tests {
     use Status::{Closed, Open};
 
     #[test]
-    fn ready_sorts_by_prio_then_age_and_skips_doing_epics_and_closed() {
+    fn ready_sorts_by_prio_then_age_and_skips_states_epics_and_closed() {
         let g = Graph::new(vec![
             issue("a", Open, 30, &[l("type:bug"), l("p:1")]),
             issue("b", Open, 20, &[l("type:feat"), l("p:1")]),
             issue("c", Open, 99, &[l("type:bug"), l("p:0")]),
             issue("d", Open, 1, &[l("type:bug")]),
             issue("e", Open, 1, &[l("type:bug"), l("p:0"), l("state:doing")]),
+            issue("g", Open, 1, &[l("type:bug"), l("p:0"), l("state:review")]),
             issue("f", Open, 1, &[l("type:epic"), l("p:0")]),
             issue("1", Closed, 1, &[l("type:bug"), l("p:0")]),
         ]);

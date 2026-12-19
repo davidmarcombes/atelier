@@ -33,3 +33,6 @@ Use `issues` for planning. Tested with git-bug {{ tested_versions["git-bug"] }}.
    reports.
 3. Pass ids that `issues` printed. Don't push issues yourself
    (`atelier sync` does it, when asked).
+4. `state:review` means a candidate waits for a human decision. Don't set,
+   clear or work around it (`issues start` refuses such an issue); atelier
+   and the human reviewer manage it.

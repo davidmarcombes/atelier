@@ -34,6 +34,7 @@ stores them as labels on the issue:
 | `type:bug` `type:feat` `type:chore` `type:epic` | kind of work             | exactly one per issue                 |
 | `p:0` … `p:3`            | priority, `0` = most urgent                     | exactly one per issue                 |
 | `state:doing`            | in progress                                     | optional; only on open issues         |
+| `state:review`           | a candidate waits for a human decision (`review-spec.md`, ADR 0040) | optional; only on open issues; never with `state:doing` |
 | `blocked-by:<id>`        | this issue can't start until `<id>` is closed   | stored on the blocked issue only      |
 | `parent:<id>`            | this issue is part of `<id>` (usually an epic)  | stored on the child; at most one      |
 | `found-in:<id>`          | discovered while working on `<id>`              | stored on the discovery               |
@@ -77,8 +78,8 @@ command's `--help` ends with examples.
 | `ready [--type T] [--limit N]` | See §5. |
 | `link <id> [--blocked-by ID]… [--parent ID] [--found-in ID]…` | Adds relation labels. Refuses self-links, cycles (per relation), unknown targets, and a second parent. Already-present labels are skipped. |
 | `unlink <id> [--blocked-by ID]… [--parent ID] [--found-in ID]…` | Removes relation labels. |
-| `start <id>` / `stop <id>` | Add / remove `state:doing`. `start` refuses a closed issue. Both are idempotent (`changed: false`). |
-| `close <id> [--reason TEXT]` | Adds the reason as a comment, removes `state:doing`, closes the issue, and prints the issues that are now unblocked. Closing a closed issue does nothing. |
+| `start <id>` / `review <id>` / `stop <id>` | Set `state:doing` / set `state:review` / remove either, replacing the other state label. `start` and `review` refuse a closed issue; `start` refuses an issue in `state:review` (a human decides first). All are idempotent (`changed: false`). |
+| `close <id> [--reason TEXT]` | Adds the reason as a comment, removes `state:doing` and `state:review`, closes the issue, and prints the issues that are now unblocked. Closing a closed issue does nothing. |
 | `tree <id>` | Three trees: the parent/child hierarchy from the topmost ancestor (the issue is marked `*`), what it waits on (`blocked-by`, transitively), and what waits on it. A node already shown is marked as a repeat and not expanded again. |
 | `lint` | Reports errors and warnings (table below). Exit 1 if there are errors. |
 
@@ -93,7 +94,8 @@ command's `--help` ends with examples.
 | `self-relation` | error | a relation points at its own issue |
 | `dangling-relation` | error | a relation points at an id that doesn't exist |
 | `cycle` | error | a cycle in `blocked-by`, `parent` or `found-in` |
-| `doing-closed` | error | `state:doing` on a closed issue |
+| `doing-closed` / `review-closed` | error | `state:doing` / `state:review` on a closed issue |
+| `duplicate-state` | error | both `state:doing` and `state:review` |
 | `unknown-label` | warning | no known prefix (with a specific hint for `status:`) |
 
 ## 5. Ready semantics
@@ -101,7 +103,7 @@ command's `--help` ends with examples.
 An issue is **ready** when all of the following hold:
 
 1. it is open;
-2. it doesn't have `state:doing`;
+2. it has neither `state:doing` nor `state:review`;
 3. it isn't `type:epic`;
 4. every `blocked-by` target exists and is closed. A target that doesn't exist
    counts as blocking.
@@ -147,6 +149,7 @@ Fields are only ever added; renaming or removing one needs an ADR.
   "type": "bug",
   "prio": 0,
   "doing": false,
+  "review": false,
   "labels": ["p:0", "type:bug"],
   "created": "2026-12-17T18:27:50+01:00",
   "author": "Agent Name"
@@ -168,7 +171,7 @@ most urgent `p:` label, or `null`. `labels` is every label, sorted.
 | `ready` | `{"issues": [summary]}` |
 | `link` | `{"issue": summary, "added": [label]}` |
 | `unlink` | `{"issue": summary, "removed": [label]}` |
-| `start`, `stop` | `{"issue": summary, "changed": bool}` |
+| `start`, `review`, `stop` | `{"issue": summary, "changed": bool}` |
 | `close` | `{"issue": summary, "changed": bool, "unblocked": [summary]}` |
 | `tree` | `{"id", "hierarchy": node, "blocked_by": node, "blocks": node}`; node = reference + `{"repeat": bool, "children": [node]}` |
 | `lint` | `{"errors": [finding], "warnings": [finding]}`; finding = `{"code", "id", "short", "message"}` |
@@ -186,7 +189,7 @@ git-bug human id, `prio` a digit or `-`, booleans `0`/`1`.
 | `ready` | `id prio type title` |
 | `link` | `added <label>` or `present <label>` |
 | `unlink` | `removed <label>` |
-| `start`, `stop` | `id changed` |
+| `start`, `review`, `stop` | `id changed` |
 | `close` | `closed id changed`; `unblocked id title` each |
 | `tree` | `<hierarchy\|waits-on\|waited-by> depth id status is-target repeat title` |
 | `lint` | `<error\|warning> code id\|- message` |

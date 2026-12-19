@@ -148,12 +148,18 @@ impl Source for IssuesSource {
         };
         let open = g.issues().iter().filter(|i| i.is_open()).count();
         let doing = g.issues().iter().filter(|i| i.is_open() && i.doing).count();
+        let review = g
+            .issues()
+            .iter()
+            .filter(|i| i.is_open() && i.review)
+            .count();
         let lint_errors = lint::findings(&g).iter().filter(|f| f.error).count();
         html! {
             div.stats {
                 div.stat { b { (open) } "open" }
                 div.stat { b { (g.ready(None).len()) } "ready" }
                 div.stat { b { (doing) } "doing" }
+                div.stat { b { (review) } "in review" }
                 div.stat { b { (lint_errors) } "lint errors" }
             }
             p { a href="/issues/ready" { "ready queue" } " · " a href="/issues/new" { "new issue" } }
@@ -209,6 +215,7 @@ fn issue_rows(g: &Graph, list: &[&Issue]) -> Html {
                     td { a.mono href=(links::issue_url(i.short())) { (i.short()) } }
                     td { (status_chip(i))
                         @if i.doing { (chip("doing", "doing")) }
+                        @if i.review { (chip("doing", "review")) }
                         @if i.is_open() && g.is_blocked(i) { (chip("blocked", "blocked")) } }
                     td { @if let Some(p) = i.prio() { "p" (p.get()) } @else { span.muted { "–" } } }
                     td { @if let Some(k) = i.kind() { (k.as_str()) } @else { span.muted { "–" } } }
@@ -269,7 +276,8 @@ async fn list_page(
             .filter(|i| prio.is_empty() || i.prio().map(|p| p.get().to_string()) == Some(prio.clone()))
             .filter(|i| match state.as_str() {
                 "doing" => i.doing,
-                "idle" => !i.doing,
+                "review" => i.review,
+                "idle" => !i.doing && !i.review,
                 _ => true,
             })
             .filter(|i| ql.is_empty() || i.title.to_lowercase().contains(&ql) || i.id.starts_with(&ql))
@@ -282,7 +290,7 @@ async fn list_page(
                 div { label for="status" { "Status" } (select("status", &status, &[("open", "open"), ("closed", "closed"), ("all", "all")])) }
                 div { label for="type" { "Type" } (select("type", &kind, &[("", "any"), ("bug", "bug"), ("feat", "feat"), ("chore", "chore"), ("epic", "epic")])) }
                 div { label for="prio" { "Prio" } (select("prio", &prio, &[("", "any"), ("0", "p0"), ("1", "p1"), ("2", "p2"), ("3", "p3")])) }
-                div { label for="state" { "State" } (select("state", &state, &[("", "any"), ("doing", "doing"), ("idle", "not doing")])) }
+                div { label for="state" { "State" } (select("state", &state, &[("", "any"), ("doing", "doing"), ("review", "in review"), ("idle", "neither")])) }
                 div { label for="q" { "Text" } input #q type="search" name="q" value=(q); }
                 input type="submit" value="Filter";
             }
@@ -372,6 +380,7 @@ async fn issue_page(
             p {
                 (status_chip(i))
                 @if i.doing { (chip("doing", "doing")) }
+                @if i.review { (chip("doing", "review")) }
                 @if let Some(k) = i.kind() { (chip("", k.as_str())) }
                 @if let Some(p) = i.prio() { (chip("", &format!("p{}", p.get()))) }
                 span.muted { " opened by " (i.author) " · " (i.created_time) }

@@ -1,6 +1,7 @@
 # Review spec
 
-> **DRAFT, not implemented.** How a candidate goes from "gates passed" to
+> **DRAFT.** Implemented in `crates/atelier` (`review`, `land`, `reject`,
+> `revise`, the jobs' review stage); the viewer page (§8) is planned. How a candidate goes from "gates passed" to
 > landed on `main`: who decides (a human or a rule), how a human approves,
 > rejects or asks for changes, and how `main` moves. Decision: ADR 0040.
 > Builds on the ledger (`ledger-spec.md`), `gates` (`gates-spec.md`, ADR
@@ -281,7 +282,7 @@ the rule's reasons, showing the `atelier land/reject/revise` command to
 copy. Buttons would be a second write exception (ADR 0026) and need their
 own ADR.
 
-## 9. Changes to other specs (when implemented)
+## 9. Changes to other specs (done)
 
 - `issues-spec.md`: the `state:review` label; `ready` skips it; `start`
   refuses it.

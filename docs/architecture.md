@@ -36,8 +36,8 @@ deliberately promotes it.
 ## Typical flow
 
 Steps 1–3 are what `atelier run <issue>` does today, one job per issue
-[ADR 0036]; deciding and promoting (4–5) are still manual; `review-spec.md` (DRAFT,
-ADR 0040) specifies how they become `atelier land` / `reject` / `revise`.
+[ADR 0036]; deciding and promoting (4–5) are `atelier land` / `reject` /
+`revise`, or the rule in `auto` mode (`review-spec.md`, ADR 0040).
 
 1. The orchestrator runs `jj workspace add ../atelier-try-17 -r main` and starts an agent there.
 2. When the agent stops, the orchestrator reads the commit with
@@ -78,11 +78,11 @@ events (with group and meta), the attestations, and who promoted it.
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
 | `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
 | `crates/cliout` | implemented: output formats shared by the three CLIs (`--format human\|json\|compact`); `cli-conventions.md`, ADR 0035 |
-| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036. Works the same on Windows, Linux and macOS: OS differences in `crates/proctree` and `crates/winproc`, ADR 0038 |
+| `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036. Review and landing (`review`, `land`, `reject`, `revise`, `review prune`; a policy in `.atelier/review.toml`, human, shadow or auto mode); `review-spec.md`, ADR 0040. Works the same on Windows, Linux and macOS: OS differences in `crates/proctree` and `crates/winproc`, ADR 0038 |
 | `crates/proctree` | implemented: process trees on every OS (spawn, stop, kill, deadline, detach), shared by `atelier` and `gates`; ADR 0038 |
 | `crates/winproc` | implemented: the Windows process calls (Job Objects, Ctrl-Break, liveness) behind a small safe interface; empty on other targets; ADR 0038 |
 | `crates/gates` | implemented: the `gates` CLI (`run`, `check`, `show`, `schema`); runs a policy of `.atelier/gates.toml`, read from the candidate's base commit, in the candidate's workspace and attests each result through the ledger library; `atelier run` calls it (`gates-spec.md`, ADRs 0037, 0039) |
-| orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync. Deciding and landing are specified in `review-spec.md` (DRAFT, ADR 0040) |
+| orchestrator | **planned**: schedules jobs, decides between candidates, triggers sync. Deciding and landing one candidate per issue are done (`atelier land`, `review-spec.md`, ADR 0040) |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
 

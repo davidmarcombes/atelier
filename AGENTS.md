@@ -31,7 +31,7 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/atelier-spec.md`| DRAFT spec: atelier commands, stack profiles, init    |
 | `docs/cli-conventions.md` | DRAFT: `--format`, compact output, `--help` examples |
 | `docs/gates-spec.md`  | spec v1: `gates.toml`, `gates` commands, runner contract (schema: `docs/gates.schema.json`) |
-| `docs/review-spec.md` | DRAFT spec, not implemented: review policy, human/rule decisions, landing |
+| `docs/review-spec.md` | DRAFT spec: review policy, human/rule decisions, landing (`atelier review`, `land`) |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |

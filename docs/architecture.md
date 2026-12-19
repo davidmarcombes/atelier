@@ -36,7 +36,8 @@ deliberately promotes it.
 ## Typical flow
 
 Steps 1–3 are what `atelier run <issue>` does today, one job per issue
-[ADR 0036]; deciding and promoting (4–5) are still manual.
+[ADR 0036]; deciding and promoting (4–5) are still manual; `review-spec.md` (DRAFT,
+ADR 0040) specifies how they become `atelier land` / `reject` / `revise`.
 
 1. The orchestrator runs `jj workspace add ../atelier-try-17 -r main` and starts an agent there.
 2. When the agent stops, the orchestrator reads the commit with
@@ -81,7 +82,7 @@ events (with group and meta), the attestations, and who promoted it.
 | `crates/proctree` | implemented: process trees on every OS (spawn, stop, kill, deadline, detach), shared by `atelier` and `gates`; ADR 0038 |
 | `crates/winproc` | implemented: the Windows process calls (Job Objects, Ctrl-Break, liveness) behind a small safe interface; empty on other targets; ADR 0038 |
 | `crates/gates` | implemented: the `gates` CLI (`run`, `check`, `show`, `schema`); runs a policy of `.atelier/gates.toml`, read from the candidate's base commit, in the candidate's workspace and attests each result through the ledger library; `atelier run` calls it (`gates-spec.md`, ADRs 0037, 0039) |
-| orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync |
+| orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync. Deciding and landing are specified in `review-spec.md` (DRAFT, ADR 0040) |
 
 Nothing else is planned yet. New components get an ADR and an entry here.
 

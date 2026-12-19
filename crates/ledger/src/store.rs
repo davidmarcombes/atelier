@@ -246,6 +246,13 @@ impl Store {
 
     // ---- revisions and objects ----------------------------------------------
 
+    /// The git repository, for tools that read trees (`gates` extracts its
+    /// policy from the base commit). Read-only use: ledger refs and files
+    /// are written through this module only.
+    pub fn repo(&self) -> &gix::Repository {
+        &self.repo
+    }
+
     /// Resolve a CANDIDATE argument (commit, tree, or anything peeling to them).
     pub fn resolve(&self, rev: &str) -> Result<Resolved> {
         let tree = self

@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "atelier gates.toml (v1)",
+  "description": "A project's gates and the policies that group them.",
+  "type": "object",
+  "properties": {
+    "gate": {
+      "description": "The gates, by name. A name is the ledger check name.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Gate"
+      },
+      "default": {}
+    },
+    "log_max_bytes": {
+      "description": "Largest log kept per gate, in bytes; longer output keeps its head\nand tail around a truncation marker. Default 5000000.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1024
+    },
+    "policy": {
+      "description": "Ordered lists of gates. A policy named `default` must exist.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Policy"
+      },
+      "default": {}
+    },
+    "v": {
+      "description": "Format version; must be 1.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "v"
+  ],
+  "$defs": {
+    "Builtin": {
+      "description": "The gates built into `gates`.",
+      "oneOf": [
+        {
+          "description": "Fails if the candidate modifies or deletes test files (params:\n`paths`, a list of globs). Adding tests is fine.",
+          "type": "string",
+          "const": "tests-touched"
+        },
+        {
+          "description": "If the candidate changes the gates config, checks its version.",
+          "type": "string",
+          "const": "gates-config"
+        }
+      ]
+    },
+    "Gate": {
+      "description": "One gate: a command, or a check built into `gates`.",
+      "type": "object",
+      "properties": {
+        "argv": {
+          "description": "The command, run in the workspace. Never a shell string. An element\nstarting with `.atelier/gates/` is a script from the base commit.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "builtin": {
+          "description": "A check built into `gates` (instead of `argv`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Builtin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env": {
+          "description": "Extra environment variables, on top of the allowlist.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "description": "Parameters of a built-in gate.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "required": {
+          "description": "`false`: advisory, never affects the verdict. Default `true`.",
+          "type": "boolean",
+          "default": true
+        },
+        "timeout_s": {
+          "description": "Seconds before the gate's whole process tree is killed. Default 600.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 600,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "argv"
+          ]
+        },
+        {
+          "required": [
+            "builtin"
+          ]
+        }
+      ]
+    },
+    "Policy": {
+      "description": "An ordered list of gates.",
+      "type": "object",
+      "properties": {
+        "gates": {
+          "description": "Gate names, run in this order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gates"
+      ]
+    }
+  }
+}

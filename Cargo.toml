@@ -65,6 +65,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+# gates (ADR 0039): the JSON Schema of `.atelier/gates.toml`, generated from
+# its Rust types so the published schema can't drift from the parser.
+schemars = "1.0"
+
 # Test-only: snapshot tests of each CLI's compact output (docs/cli-conventions.md).
 insta = { version = "1.43", default-features = false }
 # Test-only: property-based tests of the invariants in agents/verification.md

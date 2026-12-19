@@ -310,7 +310,7 @@ agent only edits files in its workspace [0036]. Runtime files:
    relations, the job, the base), append `--prompt-file`, write `prompt.md`.
 3. **agent**: run the harness invocation in the workspace, output appended to
    `out.log`, killed after the harness's `timeout_s` with its whole process
-   tree (a process group on unix, a Job Object on Windows; `proc` module,
+   tree (a process group on unix, a Job Object on Windows; `proctree` crate,
    ADR 0038), after a 5 s graceful stop (SIGTERM, Ctrl-Break). After a
    normal exit, leftover processes in its tree are killed too. Exit ≠ 0 or timeout: `failed`. Usage is parsed
    from the output by the harness's parser.
@@ -376,7 +376,7 @@ All optional. `atelier init` never writes this table.
 ### Platforms
 
 Every command works on Linux, macOS and Windows [0038]. The differences are
-in the `proc` module and `crates/winproc` (runtime-spec.md, "Platforms").
+in `crates/proctree` and `crates/winproc` (runtime-spec.md, "Platforms").
 If something can't work on a machine (no Job Objects, say), the command
 fails with `unsupported` (exit 4) saying why; `atelier doctor` reports it
 under "This machine".

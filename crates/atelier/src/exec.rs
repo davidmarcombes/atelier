@@ -14,11 +14,10 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::proc::Tree;
+pub use crate::proc::{Ended, Tree, supervise};
 use crate::{Error, Result};
 
 /// One recorded command.
@@ -286,44 +285,6 @@ pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Tree> {
     }
     cmd.envs(s.env.iter().map(|(k, v)| (k, v)));
     Tree::spawn(&mut cmd, s.tree)
-}
-
-/// How a supervised child ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ended {
-    /// Exit code; `None` when killed by a signal.
-    Exited(Option<i32>),
-    TimedOut,
-    Cancelled,
-}
-
-/// Wait for `tree`, stopping it when `deadline` passes or `cancelled()`
-/// says so: graceful stop, then killed after `grace` (same path on every
-/// OS). After a normal exit, leftovers in the tree are killed too.
-pub fn supervise(
-    tree: &mut Tree,
-    deadline: Option<Instant>,
-    cancelled: &dyn Fn() -> bool,
-    grace: Duration,
-) -> io::Result<Ended> {
-    loop {
-        if let Some(status) = tree.try_wait()? {
-            tree.kill();
-            return Ok(Ended::Exited(status.code()));
-        }
-        let ended = if cancelled() {
-            Some(Ended::Cancelled)
-        } else if deadline.is_some_and(|d| Instant::now() >= d) {
-            Some(Ended::TimedOut)
-        } else {
-            None
-        };
-        if let Some(ended) = ended {
-            tree.stop_then_kill(grace);
-            return Ok(ended);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[cfg(test)]

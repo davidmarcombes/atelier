@@ -2,6 +2,7 @@
 
 use std::io;
 use std::os::windows::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -96,12 +97,11 @@ pub fn catch_stop(flag: &Arc<AtomicBool>) {
 /// a helper process joins that console and sends Ctrl-Break. A foreground
 /// job shares the user's console without leading a group; it gets the
 /// cancel file only.
-pub fn request_stop(pid: u32, detached: bool) -> io::Result<()> {
+pub fn request_stop(pid: u32, detached: bool, helper: &Path) -> io::Result<()> {
     if !detached {
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
-    let status = Command::new(exe)
+    let status = Command::new(helper)
         .args(["__ctrl-break", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -117,11 +117,13 @@ pub fn request_stop(pid: u32, detached: bool) -> io::Result<()> {
     }
 }
 
-pub fn force_kill(job_id: &str, _pid: Option<u32>, _child_pid: Option<u32>, detached: bool) {
-    if detached && let Ok(job) = Job::open(&super::job_name(job_id)) {
+pub fn force_kill(k: &super::Kill<'_>) {
+    if k.detached
+        && let Ok(job) = Job::open(k.tree)
+    {
         let _ = job.terminate(KILLED);
     }
-    if let Ok(job) = Job::open(&super::child_name(job_id)) {
+    if let Ok(job) = Job::open(k.child_tree) {
         let _ = job.terminate(KILLED);
     }
 }

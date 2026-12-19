@@ -1,8 +1,9 @@
 //! Unix: process groups and signals, through rustix and signal-hook (no
-//! `unsafe` in this crate).
+//! `unsafe`).
 
 use std::io;
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -70,18 +71,18 @@ pub fn catch_stop(flag: &Arc<AtomicBool>) {
     }
 }
 
-pub fn request_stop(pid: u32, _detached: bool) -> io::Result<()> {
+pub fn request_stop(pid: u32, _detached: bool, _helper: &Path) -> io::Result<()> {
     one(pid, Signal::TERM)
 }
 
-pub fn force_kill(_job_id: &str, pid: Option<u32>, child_pid: Option<u32>, detached: bool) {
-    if let Some(c) = child_pid {
+pub fn force_kill(k: &super::Kill<'_>) {
+    if let Some(c) = k.child_pid {
         let _ = group(c, Signal::KILL);
     }
-    if let Some(p) = pid {
-        // A detached job leads its own session and group; a foreground one
-        // shares the terminal's group, so only its own process is killed.
-        let _ = if detached {
+    if let Some(p) = k.pid {
+        // A detached process leads its own session and group; a foreground
+        // one shares the terminal's group, so only its own process is killed.
+        let _ = if k.detached {
             group(p, Signal::KILL)
         } else {
             one(p, Signal::KILL)

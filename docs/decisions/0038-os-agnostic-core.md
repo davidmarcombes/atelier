@@ -18,7 +18,8 @@ feature works on every OS or fails with a clear message saying why and what
 would make it work; nothing silently degrades.
 
 - **Processes.** Spawning stays in `exec`; OS-specific process handling is in
-  atelier's `proc` module. Unix: new session or process group, SIGTERM then
+  the `proctree` crate (moved out of atelier's `proc` module so `gates` can
+  share it, ADR 0039). Unix: new session or process group, SIGTERM then
   SIGKILL to the group. Windows: a Job Object assigned at spawn (the child
   starts suspended), `CTRL_BREAK_EVENT` to the group, `TerminateJobObject`.
   Detached jobs get `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` (not

@@ -223,8 +223,8 @@ viewer's efficiency page read them from there.
 ## Platforms
 
 Every command works on Linux, macOS and Windows [0038]. The OS differences
-live in `crates/atelier/src/proc/` (one interface, a unix and a Windows
-module) and, for the Windows calls themselves, `crates/winproc`:
+live in `crates/proctree` (one interface, a unix and a Windows
+module, shared with `gates`) and, for the Windows calls themselves, `crates/winproc`:
 
 | | unix | Windows |
 |---|---|---|

@@ -1,6 +1,6 @@
 [package]
 name = "winproc"
-description = "The Windows process calls atelier needs (Job Objects, Ctrl-Break, liveness), behind a safe interface. Empty on other OSes (ADR 0038)."
+description = "The Windows process calls proctree needs (Job Objects, Ctrl-Break, liveness), behind a safe interface. Empty on other OSes (ADR 0038)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

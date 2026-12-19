@@ -20,6 +20,7 @@ include_dir = { workspace = true }
 issues = { path = "../issues" }
 ledger = { path = "../ledger" }
 minijinja = { workspace = true }
+proctree = { path = "../proctree" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -27,15 +28,6 @@ thiserror = { workspace = true }
 time = { workspace = true }
 toml_edit = { workspace = true }
 which = { workspace = true }
-
-# Process trees, signals, detaching (ADR 0036, 0038). No `unsafe` here:
-# rustix and signal-hook on unix, the workspace's winproc crate on Windows.
-[target.'cfg(unix)'.dependencies]
-rustix = { workspace = true }
-signal-hook = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-winproc = { path = "../winproc" }
 
 [lints]
 workspace = true

@@ -43,6 +43,7 @@ crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
 crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
+crates/proctree/        process trees on every OS (stop, kill, timeouts, detach)
 crates/winproc/         Windows process calls (Job Objects, Ctrl-Break); empty elsewhere
 templates/              stack and harness profiles, project templates, tested tool versions
 mise.toml               jj, git-bug and gitleaks versions CI installs

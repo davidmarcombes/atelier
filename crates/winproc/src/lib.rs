@@ -1,6 +1,6 @@
-//! The Windows calls atelier's `proc` module needs, behind a safe interface
+//! The Windows calls the `proctree` crate needs, behind a safe interface
 //! (ADR 0038). No decisions live here: timeouts, grace periods and job
-//! statuses are atelier's. On other OSes this crate is empty.
+//! statuses are the callers'. On other OSes this crate is empty.
 //!
 //! - [`Job`]: a Job Object. Processes assigned to it, and everything they
 //!   start, can be terminated as one; optionally they die when the last

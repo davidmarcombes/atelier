@@ -93,16 +93,14 @@ dependencies = [
  "issues",
  "ledger",
  "minijinja",
- "rustix",
+ "proctree",
  "serde",
  "serde_json",
  "sha2",
- "signal-hook",
  "thiserror",
  "time",
  "toml_edit",
  "which",
- "winproc",
 ]
 
 [[package]]
@@ -2251,6 +2249,15 @@ dependencies = [
  "quote",
  "syn",
  "version_check",
+]
+
+[[package]]
+name = "proctree"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "signal-hook",
+ "winproc",
 ]
 
 [[package]]

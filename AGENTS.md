@@ -16,6 +16,7 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
 | `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`, jobs     |
 | `crates/cliout/`      | output formats shared by the three CLIs               |
+| `crates/proctree/`    | process trees on every OS, shared by atelier and gates |
 | `crates/winproc/`     | Windows process calls (Job Objects, Ctrl-Break); the only `unsafe` |
 | `templates/`          | atelier's tools list, stack profiles, project templates, harness profiles |
 | `mise.toml`           | tools CI installs (jj, git-bug, gitleaks)             |

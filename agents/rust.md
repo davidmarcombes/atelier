@@ -33,13 +33,13 @@ Windows, Linux and macOS are all first-class. A feature works on all three
 or fails with a clear message saying why and what would make it work; it
 never silently degrades.
 
-- **OS differences live in adapters**: processes in
-  `crates/atelier/src/proc/` (`unix.rs`, `windows.rs`, one interface),
-  Windows calls in `crates/winproc`. Elsewhere, `cfg(windows)` is for facts
+- **OS differences live in adapters**: process trees in
+  `crates/proctree` (`unix.rs`, `windows.rs`, one interface), Windows calls
+  in `crates/winproc`. Elsewhere, `cfg(windows)` is for facts
   about the OS itself (path syntax, a git setting, a doctor check, a retry
   on a Windows error code), never to switch a feature off.
 - **Processes**: spawn through `exec` (`Runner`, `spawn_supervised`); kill
-  trees through `proc`, never `kill`/`taskkill` commands. Resolve programs
+  trees through `proctree`, never `kill`/`taskkill` commands. Resolve programs
   with `which` first (`exec::resolve`); a missing program is a typed error
   naming it and what needed it.
 - **Shared files**: appends under a lock (`std::fs::File::lock`), never

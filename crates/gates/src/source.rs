@@ -154,6 +154,29 @@ fn diff(
     Ok(())
 }
 
+/// The contents of the regular file at `path` (with `/`) in tree `tree`, or
+/// `None` when there is no such file.
+pub fn file_at(repo: &gix::Repository, tree: ObjectId, path: &str) -> Result<Option<Vec<u8>>> {
+    let mut id = tree;
+    let mut parts = path.split('/').peekable();
+    while let Some(name) = parts.next() {
+        let Some((is_tree, f)) = entries(repo, id)?.remove(name) else {
+            return Ok(None);
+        };
+        match (is_tree, parts.peek().is_some()) {
+            (true, true) => id = f.id,
+            (false, false) if !f.special => {
+                let blob = repo
+                    .find_blob(f.id)
+                    .map_err(|e| git(format!("reading {path}"), e))?;
+                return Ok(Some(blob.data.clone()));
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 /// The policy files of `tree`: `.atelier/gates.toml` and everything under
 /// `.atelier/gates/`.
 pub fn policy_files(repo: &gix::Repository, tree: ObjectId) -> Result<BTreeMap<String, File>> {

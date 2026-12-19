@@ -2,8 +2,14 @@
 //! ADR 0040).
 //!
 //! - [`format`](mod@format): `.atelier/review.toml` as Rust types (and its JSON Schema).
+//! - [`rule`]: may a candidate land without a human? (pure)
+//! - [`queue`]: undecided candidates, their facts, verdicts and marks.
+//! - [`stats`]: agreement between the rule and humans.
 
 pub mod format;
+pub mod queue;
+pub mod rule;
+pub mod stats;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -11,7 +17,7 @@ use std::path::Path;
 use cliout::push;
 
 use crate::cli::Output;
-use crate::{IoContext, Result};
+use crate::{Error, IoContext, Result};
 
 /// `atelier review check`: problems in `file` (relative to `root` unless
 /// absolute). Exit 0 when there are none, 1 otherwise; a file that can't be
@@ -61,4 +67,336 @@ pub fn schema_cmd() -> Output {
         warnings: Vec::new(),
         code: 0,
     }
+}
+
+// ------------------------------------------------------------------ queue
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use queue::{Gates, Item, Review};
+
+/// The bookmark candidates land on: `[jobs] base`, else `main`.
+pub fn target(root: &Path) -> Result<String> {
+    Ok(crate::project::ProjectToml::read(root)?
+        .and_then(|p| p.jobs)
+        .and_then(|j| j.base)
+        .unwrap_or_else(|| crate::jobs::DEFAULT_BASE.to_owned()))
+}
+
+fn conflicts_file(root: &Path) -> Result<PathBuf> {
+    Ok(crate::jobs::store::Runtime::open(root)?
+        .dir
+        .join("review")
+        .join("conflicts.json"))
+}
+
+/// Candidates `land` found conflicting with the target's current tip:
+/// tree → that tip. Runtime state, not a fact: a conflict stops being one
+/// when the target moves.
+pub fn conflicts(root: &Path, tip: Option<&str>) -> BTreeMap<String, String> {
+    let Some(tip) = tip else {
+        return BTreeMap::new();
+    };
+    let all: BTreeMap<String, String> = conflicts_file(root)
+        .ok()
+        .and_then(|p| ledger::files::read(&p).ok().flatten())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    all.into_iter().filter(|(_, t)| t == tip).collect()
+}
+
+/// Remember that `tree` conflicts with `tip`.
+pub fn note_conflict(root: &Path, tree: &str, tip: &str) -> Result<()> {
+    let path = conflicts_file(root)?;
+    let mut all: BTreeMap<String, String> = ledger::files::read(&path)
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    all.insert(tree.to_owned(), tip.to_owned());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ctx(|| format!("creating {}", dir.display()))?;
+    }
+    let bytes = serde_json::to_vec_pretty(&all).unwrap_or_default();
+    ledger::files::write_atomic(&path, &bytes).ctx(|| format!("writing {}", path.display()))
+}
+
+/// The target's tip commit, if the bookmark exists.
+pub fn tip(review: &Review, target: &str) -> Option<String> {
+    review
+        .store
+        .resolve_commit(target)
+        .ok()
+        .map(|c| c.as_str().to_owned())
+}
+
+fn reasons(i: &Item) -> String {
+    i.rule.as_ref().map_or_else(
+        || "-".to_owned(),
+        |j| {
+            if j.reasons.is_empty() {
+                "-".to_owned()
+            } else {
+                j.reasons.join(",")
+            }
+        },
+    )
+}
+
+fn verdict(i: &Item) -> &'static str {
+    i.rule.as_ref().map_or("-", |j| j.verdict.as_str())
+}
+
+fn title(i: &Item) -> &str {
+    i.issue.as_ref().map_or("-", |x| x.title.as_str())
+}
+
+/// `atelier review [--group G]`: the queue, then what is marked for delete.
+pub fn queue_cmd(root: &Path, group: Option<&str>) -> Result<Output> {
+    let review = Review::open(root)?;
+    let tip = tip(&review, &target(root)?);
+    let items = review.items(group, &conflicts(root, tip.as_deref()))?;
+    let (waiting, rest): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| i.waiting());
+    let marked: Vec<&Item> = rest
+        .iter()
+        .copied()
+        .filter(|i| !i.marks.is_empty())
+        .collect();
+    let mut human = String::new();
+    let mut compact = String::new();
+    if waiting.is_empty() {
+        human.push_str("nothing waits for review\n");
+    }
+    for i in &waiting {
+        let rule = match (&i.rule, i.mode) {
+            (Some(j), m) if j.verdict == rule::Verdict::Auto => {
+                format!("rule: {} would land it", m.as_str())
+            }
+            (Some(_), _) => format!("rule: human ({})", reasons(i)),
+            (None, _) => "humans decide".to_owned(),
+        };
+        let _ = writeln!(
+            human,
+            "{}  {}  {}  +{} lines, {} files  {rule}",
+            i.tree.short(),
+            i.issue_short(),
+            title(i),
+            i.facts.lines(),
+            i.facts.changed.len()
+        );
+        push(
+            &mut compact,
+            &[
+                "cand",
+                i.tree.as_str(),
+                i.issue_short(),
+                i.mode.as_str(),
+                verdict(i),
+                &reasons(i),
+                title(i),
+            ],
+        );
+    }
+    if !marked.is_empty() {
+        human.push_str("\nmarked for delete (`atelier review prune`):\n");
+    }
+    for i in &marked {
+        let _ = writeln!(
+            human,
+            "{}  {}  {}  {}",
+            i.tree.short(),
+            i.issue_short(),
+            i.marks.join(","),
+            title(i)
+        );
+        push(
+            &mut compact,
+            &["mark", i.tree.as_str(), i.issue_short(), &i.marks.join(",")],
+        );
+    }
+    let mut warnings = Vec::new();
+    if let Err(e) = &review.graph {
+        let msg = format!("issues unavailable: {}", crate::doctor::first_line(e));
+        let _ = writeln!(human, "warning: {msg}");
+        warnings.push(("issues", msg));
+    }
+    Ok(Output {
+        json: serde_json::json!({ "queue": waiting, "marked": marked }),
+        human,
+        compact,
+        warnings,
+        code: 0,
+    })
+}
+
+/// The candidate `arg` names: a recorded tree id or a unique prefix of one,
+/// else a revision whose tree is recorded.
+pub fn find(review: &Review, arg: &str) -> Result<ledger::event::Oid> {
+    let lower = arg.to_ascii_lowercase();
+    let hits: Vec<_> = review
+        .snapshot
+        .candidates
+        .keys()
+        .filter(|t| lower.len() >= 4 && t.as_str().starts_with(&lower))
+        .collect();
+    match hits.as_slice() {
+        [one] => return Ok((*one).clone()),
+        [] => {}
+        _ => {
+            return Err(Error::UnknownJob(format!(
+                "`{arg}` matches {} candidates; give more characters",
+                hits.len()
+            )));
+        }
+    }
+    let tree = review
+        .store
+        .resolve(arg)
+        .map_err(|_| Error::UnknownJob(format!("no candidate `{arg}`")))?
+        .tree;
+    if review.snapshot.candidates.contains_key(&tree) {
+        Ok(tree)
+    } else {
+        Err(Error::UnknownJob(format!(
+            "`{arg}` (tree {}) is not a recorded candidate",
+            tree.short()
+        )))
+    }
+}
+
+/// One candidate, decided or not, as review sees it.
+pub fn describe(review: &Review, root: &Path, tree: &ledger::event::Oid) -> Result<Item> {
+    let records = queue::latest_records(&review.snapshot.events);
+    let (event, record) = records
+        .get(tree)
+        .ok_or_else(|| Error::UnknownJob(format!("{} is not recorded", tree.short())))?;
+    let mut bases = queue::Bases::new(&review.store);
+    let mut item = review.item(&mut bases, tree, event, record)?;
+    let tip = tip(review, &target(root)?);
+    let mut all = vec![item.clone()];
+    // stale-gates needs the rebased tree, if any
+    for (t, (e, r)) in &records {
+        if queue::text(&r.meta, "rebased_from") == Some(tree.as_str()) {
+            all.push(review.item(&mut bases, t, e, r)?);
+        }
+    }
+    queue::mark(&mut all, &conflicts(root, tip.as_deref()));
+    item.marks = all.swap_remove(0).marks;
+    Ok(item)
+}
+
+/// `atelier review show <cand>`.
+pub fn show_cmd(root: &Path, arg: &str) -> Result<Output> {
+    let review = Review::open(root)?;
+    let tree = find(&review, arg)?;
+    let i = describe(&review, root, &tree)?;
+    let state = review
+        .snapshot
+        .candidates
+        .get(&tree)
+        .map_or("recorded", |c| c.state.as_str());
+    let mut human = String::new();
+    let _ = writeln!(human, "candidate {}  ({state})", i.tree);
+    let _ = writeln!(human, "issue     {}  {}", i.issue_short(), title(&i));
+    let _ = writeln!(human, "base      {}", i.base.as_deref().unwrap_or("-"));
+    let gates_line = match &i.gates {
+        Gates::NotRun => "not run".to_owned(),
+        Gates::Passed { policy } => format!("passed (policy {policy})"),
+        Gates::Failed { policy, failing } => {
+            format!("failed (policy {policy}): {}", failing.join(", "))
+        }
+    };
+    let _ = writeln!(human, "gates     {gates_line}");
+    let _ = writeln!(
+        human,
+        "review    mode {}; rule {} {}",
+        i.mode.as_str(),
+        verdict(&i),
+        reasons(&i)
+    );
+    if let Some(p) = &i.policy_problem {
+        let _ = writeln!(human, "          ({p})");
+    }
+    if !i.marks.is_empty() {
+        let _ = writeln!(human, "marks     {}", i.marks.join(", "));
+    }
+    let _ = writeln!(
+        human,
+        "changes   {} files, {} lines",
+        i.facts.changed.len(),
+        i.facts.lines()
+    );
+    let mut compact = String::new();
+    push(
+        &mut compact,
+        &[
+            "cand",
+            i.tree.as_str(),
+            state,
+            i.issue_short(),
+            i.gates.word(),
+            i.mode.as_str(),
+            verdict(&i),
+            &reasons(&i),
+        ],
+    );
+    for c in &i.facts.changed {
+        let lines = c
+            .lines
+            .map_or_else(|| "binary".to_owned(), |n| n.to_string());
+        let _ = writeln!(human, "  {lines:>6}  {}", c.path);
+        push(&mut compact, &["file", &lines, &c.path]);
+    }
+    for m in &i.marks {
+        push(&mut compact, &["mark", m]);
+    }
+    Ok(Output {
+        json: serde_json::json!({ "candidate": i, "state": state }),
+        human,
+        compact,
+        warnings: Vec::new(),
+        code: 0,
+    })
+}
+
+/// `atelier review stats [--since D]`.
+pub fn stats_cmd(root: &Path, since: Option<&str>) -> Result<Output> {
+    let review = Review::open(root)?;
+    let since = since
+        .map(|s| ledger::stats::parse_time(s, false))
+        .transpose()
+        .map_err(|e| Error::Environment(format!("--since: {e}")))?;
+    let a = stats::agreement(&review.snapshot.events, since);
+    let mut human = format!(
+        "{} human decisions; the rule said auto on {} of them: {} landed, {} rejected or revised\n",
+        a.decisions,
+        a.agreed + a.overruled,
+        a.agreed,
+        a.overruled
+    );
+    let mut compact = String::new();
+    push(
+        &mut compact,
+        &[
+            "agreement",
+            &a.decisions.to_string(),
+            &a.agreed.to_string(),
+            &a.overruled.to_string(),
+        ],
+    );
+    for c in &a.cells {
+        let _ = writeln!(human, "  rule {:<5}  {:<6}  {}", c.rule, c.action, c.count);
+        push(
+            &mut compact,
+            &["cell", &c.rule, &c.action, &c.count.to_string()],
+        );
+    }
+    Ok(Output {
+        json: serde_json::to_value(&a).unwrap_or_default(),
+        human,
+        compact,
+        warnings: Vec::new(),
+        code: 0,
+    })
 }

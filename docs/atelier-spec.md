@@ -28,11 +28,15 @@ atelier [--format F] wait [<job>…] [--any | --all] [--timeout S] [--repo <dir>
 atelier [--format F] logs <job> [--tail N] [-f] [--repo <dir>]
 atelier [--format F] cancel <job> [--repo <dir>]
 atelier [--format F] status [--repo <dir>]
+atelier [--format F] review [--group G] [--repo <dir>]
+atelier [--format F] review show <cand> [--repo <dir>]
+atelier [--format F] review stats [--since DATE] [--repo <dir>]
 atelier [--format F] review check [--file F] [--repo <dir>]
 atelier [--format F] review schema
 ```
 
-`review check` validates `.atelier/review.toml` (`docs/review-spec.md` §2;
+`review`, `review show` and `review stats` are read-only (formats in
+`docs/review-spec.md` §4.1). `review check` validates `.atelier/review.toml` (`docs/review-spec.md` §2;
 schema `docs/review.schema.json`, printed by `review schema`): exit 0 when
 it is valid, 1 when it has problems (`{"file", "ok", "problems": [{"at",
 "message"}], "review"}`; compact `problem <at> <message>` or `ok <mode>`).

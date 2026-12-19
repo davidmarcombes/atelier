@@ -4,7 +4,8 @@
 //! `fake_agent <job-id>` reads the prompt on stdin, then acts on
 //! `FAKE_AGENT_MODE`:
 //!
-//! - `edit` (default): write `fake.txt` in the working directory;
+//! - `edit` (default): write `$FAKE_AGENT_FILE` (default `fake.txt`) in the
+//!   working directory, creating its directory;
 //! - `nochange`: change nothing;
 //! - `fail`: print an error result and exit 1;
 //! - `sleep`: start a grandchild that sleeps too, write both pids to
@@ -66,7 +67,12 @@ fn main() {
                 .expect("write");
         }
         _ => {
-            std::fs::write("fake.txt", format!("edited by job {job}\n")).expect("write fake.txt");
+            let file = std::env::var("FAKE_AGENT_FILE").unwrap_or_else(|_| "fake.txt".into());
+            let path = std::path::Path::new(&file);
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).expect("create the file's directory");
+            }
+            std::fs::write(path, format!("edited by job {job}\n")).expect("write the file");
         }
     }
     println!("{RESULT}");

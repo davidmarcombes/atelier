@@ -229,6 +229,7 @@ impl Env {
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("ATELIER_GATES", example("fake_gates"))
             .env_remove("FAKE_AGENT_MODE")
+            .env_remove("FAKE_AGENT_FILE")
             .env_remove("FAKE_GATES_MODE");
     }
 
@@ -957,4 +958,86 @@ fn a_job_is_gated_by_the_real_gates() {
     assert_eq!(meta["policy_name"], "default");
     assert!(meta["definition"].as_str().unwrap().starts_with("sha256:"));
     assert!(meta["log"]["blob"].is_string(), "{meta:#}");
+}
+
+// ------------------------------------------------------------------ review
+
+/// A gates policy (one passing gate) and a review policy in `mode`,
+/// committed on `main`.
+fn review_policies(env: &Env, mode: &str) {
+    let (_, fake) = real_gates();
+    std::fs::create_dir_all(env.repo.join(".atelier")).unwrap();
+    std::fs::write(
+        env.repo.join(".atelier/gates.toml"),
+        format!(
+            "v = 1\n[gate.check]\nargv = [\"{fake}\", \"pass\"]\n\
+             [policy.default]\ngates = [\"check\"]\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.repo.join(".atelier/review.toml"),
+        format!(
+            "v = 1\nmode = \"{mode}\"\n[auto]\nissue_types = [\"bug\"]\n\
+             always_human = [\".atelier/**\"]\n"
+        ),
+    )
+    .unwrap();
+    env.tool("jj", &env.repo, &["commit", "-m", "policies"]);
+    env.tool("jj", &env.repo, &["bookmark", "set", "main", "-r", "@-"]);
+}
+
+/// `atelier run` with the real gates; returns the candidate tree.
+fn gated_job(env: &Env, vars: &[(&str, &str)]) -> String {
+    let (gates, _) = real_gates();
+    let jj = program("jj");
+    let mut all = vec![
+        ("ATELIER_GATES", gates.to_str().unwrap()),
+        ("GATES_JJ", jj.as_str()),
+    ];
+    all.extend_from_slice(vars);
+    let (code, doc) = env.run(&[], &all);
+    assert_eq!(code, 0, "{doc:#}");
+    assert_eq!(doc["result"]["outcome"], "gates-passed", "{doc:#}");
+    doc["result"]["candidate"]["tree"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn review_json(env: &Env, args: &[&str]) -> Value {
+    let mut a = vec!["--json", "review"];
+    a.extend_from_slice(args);
+    let r = env.atelier(&a, &[]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    r.json()
+}
+
+/// The queue lists a gated candidate with the rule's verdict (shadow mode:
+/// computed, not acted on), and `show` explains it.
+#[test]
+fn review_lists_a_gated_candidate_with_the_rules_verdict() {
+    let Some(env) = setup("review-queue", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let tree = gated_job(&env, &[]);
+    let q = review_json(&env, &[]);
+    let queue = q["queue"].as_array().unwrap();
+    assert_eq!(queue.len(), 1, "{q:#}");
+    let item = &queue[0];
+    assert_eq!(item["tree"], tree.as_str());
+    assert_eq!(item["mode"], "shadow");
+    assert_eq!(item["gates"]["state"], "passed");
+    assert_eq!(item["rule"]["verdict"], "auto", "{item:#}");
+    assert_eq!(item["issue"]["type"], "bug");
+
+    let shown = review_json(&env, &["show", &tree[..10]]);
+    let changed = &shown["candidate"]["facts"]["changed"];
+    assert_eq!(changed[0]["path"], "fake.txt", "{shown:#}");
+    assert_eq!(changed[0]["lines"], 1);
+    assert_eq!(shown["state"], "recorded");
+
+    let stats = review_json(&env, &["stats"]);
+    assert_eq!(stats["decisions"], 0);
 }

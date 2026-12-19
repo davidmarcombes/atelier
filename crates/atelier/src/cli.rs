@@ -88,10 +88,12 @@ pub enum Command {
   atelier status
   atelier status --json")]
     Status(StatusArgs),
-    /// Human review of candidates: the review policy (docs/review-spec.md).
+    /// Candidates waiting for a human decision, and the review policy.
     #[command(after_help = "Examples:
-  atelier review check
-  atelier review schema > docs/review.schema.json")]
+  atelier review
+  atelier review show 4b825dc
+  atelier review stats --since 2026-12-01
+  atelier review check")]
     Review(ReviewArgs),
     /// Run a job created by `run --detach` (internal).
     #[command(name = "__job-exec", hide = true)]
@@ -131,13 +133,29 @@ pub struct RunArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct ReviewArgs {
+    /// Only this group (`bug:<issue>`).
+    #[arg(long)]
+    pub group: Option<String>,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
     #[command(subcommand)]
-    pub action: ReviewAction,
+    pub action: Option<ReviewAction>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ReviewAction {
+    /// One candidate: diff stat, gates, the rule's verdict and reasons, marks.
+    #[command(after_help = "Examples:
+  atelier review show 4b825dc
+  atelier review show @-")]
+    Show(ReviewShowArgs),
+    /// How often the rule and humans agree (shadow mode's evidence).
+    #[command(after_help = "Examples:
+  atelier review stats
+  atelier review stats --since 2026-12-01")]
+    Stats(ReviewStatsArgs),
     /// Validate a review policy (`.atelier/review.toml`); exit 1 on problems.
     #[command(after_help = "Examples:
   atelier review check
@@ -147,6 +165,23 @@ pub enum ReviewAction {
     #[command(after_help = "Examples:
   atelier review schema > docs/review.schema.json")]
     Schema,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewShowArgs {
+    /// Candidate: tree id (or a unique prefix), or a revision.
+    pub candidate: String,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewStatsArgs {
+    /// Decisions at or after this time (`YYYY-MM-DD` or RFC 3339, UTC).
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -730,8 +765,17 @@ impl Cli {
 
 fn review_cmd(a: &ReviewArgs) -> Result<Output> {
     match &a.action {
-        ReviewAction::Check(c) => crate::review::check_cmd(&repo_root(c.repo.as_deref())?, &c.file),
-        ReviewAction::Schema => Ok(crate::review::schema_cmd()),
+        None => crate::review::queue_cmd(&repo_root(a.repo.as_deref())?, a.group.as_deref()),
+        Some(ReviewAction::Show(s)) => {
+            crate::review::show_cmd(&repo_root(s.repo.as_deref())?, &s.candidate)
+        }
+        Some(ReviewAction::Stats(s)) => {
+            crate::review::stats_cmd(&repo_root(s.repo.as_deref())?, s.since.as_deref())
+        }
+        Some(ReviewAction::Check(c)) => {
+            crate::review::check_cmd(&repo_root(c.repo.as_deref())?, &c.file)
+        }
+        Some(ReviewAction::Schema) => Ok(crate::review::schema_cmd()),
     }
 }
 

@@ -155,7 +155,7 @@ cost) record once the run is over.
 `log`; `gates-spec.md`, "Attestations"); the ledger stores them like any
 other meta. Likewise the `promote` and `delete` events written by
 `atelier` carry `decided_by`, `review_mode`, `rule_verdict`,
-`rule_reasons`, `review_policy` and `reason` (`review-spec.md` §6).
+`rule_reasons`, `review_policy`, `reason` and `review_action` (`review-spec.md` §6).
 
 `record` warns when a well-known key is malformed (`malformed`), is a blob
 where text is expected (`is-a-blob`) or the reverse (`not-a-blob`), and when

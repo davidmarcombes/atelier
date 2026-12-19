@@ -81,11 +81,11 @@ that failed:
 
 | Condition | Reason when it fails |
 |-----------|----------------------|
-| every required gate of `[auto].policy`, read from the base, has a `pass` attestation for this tree with `base` = this base | `gates` |
+| every required gate of `[auto].policy`, read from the base, has a `pass` (or `skip`) as its latest attestation for this tree with `base` = this base and `policy_name` = that policy | `gates:<gate>` each (`gates:<policy>` if the base has no such policy) |
 | no changed path matches `always_human` | `always-human:<path>` (first 5) |
 | changed files ≤ `max_changed_files` | `too-many-files:<n>` |
 | added + removed lines ≤ `max_changed_lines`; a binary change fails this | `too-many-lines:<n>` / `binary:<path>` |
-| the issue's type is in `issue_types` | `issue-type:<t>` |
+| the issue's type is in `issue_types` (empty: any) | `issue-type:<t>` (`-`: no type, or no issue found) |
 | the issue has no `review:human` label | `label` |
 
 Issue labels can only make review stricter (`review:human`), never
@@ -114,14 +114,36 @@ outcome: `landed`.
 ### 4.1 Marked for delete
 
 **Only a human deletes.** The rule and `land` never write `delete`; they
-can only mark. Marks are computed from ledger facts on every read, so
-nothing extra is stored and a mark disappears if its cause does:
+can only mark. Marks are computed on every read, so a mark disappears if
+its cause does:
 
 | Mark | When |
 |------|------|
-| `failed` | a required gate of its policy has a `fail` or `error` attestation |
-| `conflict` | `land` found it conflicts with the current `main` (§5.1); cleared when `main` moves |
-| `stale-gates` | it was rebased and the gates failed on the rebased tree |
+| `failed` | its last `gates run` (latest attestations of that policy and base) has a required gate whose latest outcome isn't `pass` or `skip` |
+| `conflict` | `land` found it conflicts with the target's tip, and the target hasn't moved since (§5.1). The only mark not derived from the ledger: `land` notes it in `<git-common-dir>/atelier/runtime/review/conflicts.json` |
+| `stale-gates` | it was rebased by `land` and the rebased tree has the `failed` mark |
+
+A candidate's gates are those of its most recent `gates run` from its
+recorded `base`: the policy of its latest attestation with that `base`
+(`policy_name`), and that policy's required gates read from the base. The
+queue holds the undecided candidates of `bug:` groups whose gates passed
+and that have no mark.
+
+Output: `review` → JSON `{"queue": [item], "marked": [item]}`; an item is
+`{"tree", "group", "change_id", "recorded", "base", "rebased_from",
+"issue": {"id", "short", "title", "type", "labels"} | null, "gates":
+{"state": "not_run" | "passed" | "failed", "policy", "failing"}, "mode",
+"policy_problem", "rule": {"verdict", "reasons"} | null, "facts":
+{"gates_not_passed", "changed": [{"path", "from", "lines"}], "issue_type",
+"issue_labels"}, "marks"}`. Compact: `cand <tree> <issue> <mode> <verdict|->
+<reasons|-> <title>` per waiting candidate, then `mark <tree> <issue>
+<marks>`. `review show` → `{"candidate": item, "state"}`; compact `cand
+<tree> <state> <issue> <gates> <mode> <verdict> <reasons>`, then `file
+<lines|binary> <path>` and `mark <mark>`. `review stats` → `{"decisions",
+"agreed", "overruled", "cells": [{"rule", "action", "count"}]}`; compact
+`agreement <decisions> <agreed> <overruled>`, then `cell <rule> <action>
+<count>`. A candidate argument is a recorded tree id, a unique prefix of
+one (4+ characters), or a revision whose tree is recorded.
 
 `review prune` is the one command that acts on marks, and it asks first.
 
@@ -188,8 +210,11 @@ prompt includes the human's reason.
 | `rule_reasons` | space-separated reasons; absent if none |
 | `review_policy` | blob: the base's `review.toml`; absent if none |
 | `reason` | the human's text, when given |
+| `review_action` | `land`, `reject`, `revise` or `prune` |
 
-`review stats` buckets decisions by `rule_verdict` × human action. The
+`review stats` buckets human decisions (`decided_by = human`, on `bug:`
+candidates, rebased trees excluded) by `rule_verdict` (`none` in human
+mode) × `review_action`. The
 number that matters before switching to `auto` is **rule said `auto`, human
 rejected or revised**: each one is a candidate `auto` would have landed
 wrongly. `ledger stats` buckets record meta, not decision meta, so it

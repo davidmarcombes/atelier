@@ -10,7 +10,7 @@
 //!
 //! Anything else, and any unknown key, is an error.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,31 +37,6 @@ pub struct Meta {
     pub gitignore: Vec<String>,
 }
 
-/// `gates.toml` (docs/gates-spec.md).
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Gates {
-    pub version: u32,
-    pub policy: String,
-    #[serde(rename = "gate")]
-    pub gates: Vec<Gate>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Gate {
-    pub name: String,
-    pub argv: Vec<String>,
-    pub timeout_secs: u64,
-    pub required_for_promote: bool,
-    /// Exit codes that also count as a pass (0 always does).
-    #[serde(default)]
-    pub ok_exit_codes: Vec<i32>,
-    /// Run the gate only if this repo-relative path exists.
-    #[serde(default)]
-    pub if_exists: Option<String>,
-}
-
 /// Where a profile came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -82,7 +57,8 @@ impl Source {
 #[derive(Debug, Clone)]
 pub struct Profile {
     pub meta: Meta,
-    pub gates: Gates,
+    /// `gates.toml`, parsed (docs/gates-spec.md).
+    pub gates: gates::format::GatesFile,
     /// `gates.toml` as written, copied into projects.
     pub gates_toml: String,
     /// `mise.toml` as written.
@@ -125,8 +101,7 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
     let meta: Meta = toml_edit::de::from_str(need("profile.toml")?)
         .map_err(|e| bad(format!("profile.toml: {e}")))?;
     let gates_toml = need("gates.toml")?.clone();
-    let gates: Gates =
-        toml_edit::de::from_str(&gates_toml).map_err(|e| bad(format!("gates.toml: {e}")))?;
+    let gates = gates::format::parse(&gates_toml).map_err(|e| bad(format!("gates.toml: {e}")))?;
     let mise_toml = need("mise.toml")?.clone();
     let pins = mise_pins(&mise_toml).map_err(|m| bad(format!("mise.toml: {m}")))?;
 
@@ -161,35 +136,16 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
             "gitignore entries must be single non-empty lines".into()
         ));
     }
-    if gates.version != 1 {
+    let problems = gates::check::rules(&gates);
+    if !problems.is_empty() {
         return Err(bad(format!(
-            "gates.toml: unsupported version {}",
-            gates.version
+            "gates.toml: {}",
+            problems
+                .iter()
+                .map(|p| format!("{}: {}", p.at, p.message))
+                .collect::<Vec<_>>()
+                .join("; ")
         )));
-    }
-    if gates.policy.trim().is_empty() {
-        return Err(bad("gates.toml: policy is empty".into()));
-    }
-    let mut names = BTreeSet::new();
-    for g in &gates.gates {
-        if g.name.trim().is_empty() || !names.insert(g.name.as_str()) {
-            return Err(bad(format!(
-                "gates.toml: gate name `{}` is empty or repeated",
-                g.name
-            )));
-        }
-        if g.argv.is_empty() || g.argv.iter().any(String::is_empty) {
-            return Err(bad(format!(
-                "gates.toml: gate `{}` needs a non-empty argv",
-                g.name
-            )));
-        }
-        if g.timeout_secs == 0 {
-            return Err(bad(format!(
-                "gates.toml: gate `{}` needs timeout_secs > 0",
-                g.name
-            )));
-        }
     }
 
     let mut hasher = Sha256::new();
@@ -407,8 +363,8 @@ mod tests {
 
     const PROFILE: &str = "name = \"py\"\ndescription = \"d\"\ninit = [\"uv\", \"init\", \"--vcs\", \"none\"]\n\
         detect = [\"pyproject.toml\"]\ntools = [\"uv\"]\ngitignore = [\".venv/\"]\n";
-    const GATES: &str = "version = 1\npolicy = \"p\"\n[[gate]]\nname = \"t\"\nargv = [\"pytest\"]\n\
-        timeout_secs = 10\nrequired_for_promote = true\n";
+    const GATES: &str = "v = 1\n[gate.t]\nargv = [\"pytest\"]\ntimeout_s = 10\n\
+        [policy.default]\ngates = [\"t\"]\n";
     const MISE: &str = "[tools]\nuv = \"0.13.17\"\n";
 
     fn err(profile: &str, gates: &str, mise: &str) -> String {
@@ -422,7 +378,7 @@ mod tests {
         let p = parse("py", &files(PROFILE, GATES, MISE), Source::Builtin).unwrap();
         assert_eq!(p.meta.init, ["uv", "init", "--vcs", "none"]);
         assert_eq!(p.pins["uv"], "0.13.17");
-        assert_eq!(p.gates.gates[0].ok_exit_codes, Vec::<i32>::new());
+        assert_eq!(p.gates.gate["t"].timeout_s, 10);
         assert!(p.hash.starts_with("sha256:") && p.hash.len() == 7 + 64);
     }
 
@@ -438,14 +394,14 @@ mod tests {
             .contains("folder")
         );
         assert!(err(PROFILE, GATES, "[tools]\n").contains("not pinned"));
+        assert!(err(PROFILE, &GATES.replace("v = 1", "v = 2"), MISE).contains("only version 1"));
         assert!(
-            err(PROFILE, &GATES.replace("version = 1", "version = 2"), MISE).contains("version 2")
+            err(PROFILE, &format!("{GATES}[gate.t]\nargv = [\"x\"]\n"), MISE).contains("duplicate")
         );
-        assert!(err(PROFILE, &format!("{GATES}[[gate]]\nname = \"t\"\nargv = [\"x\"]\ntimeout_secs = 1\nrequired_for_promote = false\n"), MISE).contains("repeated"));
         assert!(
             err(
                 PROFILE,
-                &GATES.replace("timeout_secs = 10", "timeout_secs = 0"),
+                &GATES.replace("timeout_s = 10", "timeout_s = 0"),
                 MISE
             )
             .contains("timeout")
@@ -482,7 +438,11 @@ mod tests {
         assert_eq!(all.get("cobol").unwrap_err().kind(), "unknown-stack");
         for p in all.all() {
             assert!(
-                p.gates.gates.iter().any(|g| g.name == "secrets"),
+                p.gates
+                    .policy_gates("default")
+                    .unwrap()
+                    .iter()
+                    .any(|(n, _)| *n == "secrets"),
                 "{}",
                 p.meta.name
             );

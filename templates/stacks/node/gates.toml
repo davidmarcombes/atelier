@@ -1,29 +1,38 @@
-version = 1
-policy = "node-default"
+# Gates for a Node project (docs/gates-spec.md). Commands are plain: run
+# `gates` with the project's tools on PATH (an activated mise shell).
+v = 1
 
-[[gate]]
-name = "lint"
+[gate.lint]
 argv = ["npm", "run", "lint", "--if-present"]
-timeout_secs = 300
-required_for_promote = true
+timeout_s = 300
 
-[[gate]]
-name = "types"
+# TypeScript only: in the `typescript` policy, not in `default`.
+[gate.types]
 argv = ["npx", "--no-install", "tsc", "--noEmit"]
-timeout_secs = 600
-required_for_promote = true
-# Only for TypeScript projects.
-if_exists = "tsconfig.json"
+timeout_s = 600
 
 # `npm init -y` writes a test script that always fails: replace it.
-[[gate]]
-name = "test"
+[gate.test]
 argv = ["npm", "test"]
-timeout_secs = 1800
-required_for_promote = true
+timeout_s = 1800
 
-[[gate]]
-name = "secrets"
+[gate.secrets]
 argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
-timeout_secs = 300
-required_for_promote = true
+timeout_s = 300
+
+# Changing or deleting existing tests needs a human; adding tests is fine.
+[gate.tests-touched]
+builtin = "tests-touched"
+params = { paths = ["test/**", "tests/**", "**/__tests__/**", "*.test.*", "*.spec.*"] }
+
+# A change to this file or .atelier/gates/ is checked with `gates check`.
+[gate.gates-config]
+builtin = "gates-config"
+
+[policy.default]
+gates = ["lint", "test", "secrets", "tests-touched", "gates-config"]
+
+# For TypeScript projects: `gates run --policy typescript`, or make it the
+# default by adding "types" above.
+[policy.typescript]
+gates = ["lint", "types", "test", "secrets", "tests-touched", "gates-config"]

@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true }
 cliout = { path = "../cliout" }
+# The gates.toml format (one definition, shared with the gates runner).
+gates = { path = "../gates" }
 include_dir = { workspace = true }
 issues = { path = "../issues" }
 ledger = { path = "../ledger" }

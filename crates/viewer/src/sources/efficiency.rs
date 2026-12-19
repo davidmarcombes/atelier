@@ -26,7 +26,7 @@ pub const MAX_BY: usize = 3;
 /// would dominate, so they're shown separately.
 pub const TOTAL_TOKENS: &str = "tokens_in+tokens_out";
 
-/// Checks with `required_for_promote = true` in the project's
+/// The required gates of the `default` policy in the project's
 /// `.atelier/gates.toml` (found at the root above `dir`), if any.
 pub fn required_gates(dir: &Path) -> Vec<String> {
     let Some(root) = dir
@@ -36,29 +36,18 @@ pub fn required_gates(dir: &Path) -> Vec<String> {
         return Vec::new();
     };
     // Retries once: `atelier` may be replacing the file (ADR 0038).
-    let Ok(Some(bytes)) = ledger::files::read(&root.join(".atelier/gates.toml")) else {
+    let Ok(Some(bytes)) = ledger::files::read(&root.join(gates::format::FILE)) else {
         return Vec::new();
     };
-    let Ok(doc) = String::from_utf8_lossy(&bytes).parse::<toml_edit::DocumentMut>() else {
+    let Ok(file) = gates::format::parse(&String::from_utf8_lossy(&bytes)) else {
         return Vec::new();
     };
-    doc.get("gate")
-        .and_then(toml_edit::Item::as_array_of_tables)
-        .map_or_default(|gates| {
-            gates
-                .iter()
-                .filter(|g| {
-                    g.get("required_for_promote")
-                        .and_then(toml_edit::Item::as_bool)
-                        == Some(true)
-                })
-                .filter_map(|g| {
-                    g.get("name")
-                        .and_then(toml_edit::Item::as_str)
-                        .map(str::to_owned)
-                })
-                .collect()
-        })
+    file.policy_gates(gates::format::DEFAULT_POLICY)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, g)| g.required)
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 // ------------------------------------------------------------------ formatting
@@ -440,13 +429,16 @@ mod tests {
         let file = root.join(".atelier/gates.toml");
         let text = |n: usize| {
             use std::fmt::Write as _;
-            let mut t = String::new();
+            let mut t = String::from("v = 1\n[policy.default]\ngates = [");
+            for i in 0..20 {
+                let _ = write!(t, "\"g{i}\", ");
+            }
+            t.push_str("]\n");
             for i in 0..20 {
                 let required = i % 2 == 0;
                 let _ = write!(
                     t,
-                    "[[gate]]\nname = \"g{i}\"\nrun = [\"x\"]\n\
-                     required_for_promote = {required}\n# {n}\n"
+                    "[gate.g{i}]\nargv = [\"x\"]\nrequired = {required}\n# {n}\n"
                 );
             }
             t
@@ -526,9 +518,11 @@ mod tests {
         assert!(required_gates(&root.join("sub")).is_empty());
         std::fs::write(
             root.join(".atelier/gates.toml"),
-            "[[gate]]\nname = \"test\"\nrequired_for_promote = true\n\
-             [[gate]]\nname = \"bench\"\nrequired_for_promote = false\n\
-             [[gate]]\nname = \"lint\"\nrequired_for_promote = true\n",
+            "v = 1\n[gate.test]\nargv = [\"t\"]\n\
+             [gate.bench]\nargv = [\"b\"]\nrequired = false\n\
+             [gate.lint]\nargv = [\"l\"]\n\
+             [gate.other]\nargv = [\"o\"]\n\
+             [policy.default]\ngates = [\"test\", \"bench\", \"lint\"]\n",
         )
         .unwrap();
         assert_eq!(required_gates(&root.join("sub")), ["test", "lint"]);

@@ -12,7 +12,7 @@ use include_dir::{Dir, include_dir};
 use minijinja::{Environment, UndefinedBehavior};
 use serde::Serialize;
 
-use crate::profile::{Gate, Profile};
+use crate::profile::Profile;
 use crate::project;
 use crate::{Error, Result};
 
@@ -53,11 +53,38 @@ pub struct Vars {
     /// Tool name → tested range, e.g. `jj` → `>= 0.48.0, < 0.49.0`.
     pub tested_versions: BTreeMap<String, String>,
     pub stack_agents: bool,
-    pub gates_policy: String,
-    pub gates: Vec<Gate>,
-    pub any_ok_codes: bool,
+    /// The `default` policy's gates, in order.
+    pub gates: Vec<GateView>,
+    /// Every policy name.
+    pub policies: Vec<String>,
     /// Regex-escaped directory names to allowlist in `.gitleaks.toml`.
     pub ignored_dirs: Vec<String>,
+}
+
+/// A gate as the project's `agents/gates.md` shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct GateView {
+    pub name: String,
+    /// The command line, or `None` for a built-in gate.
+    pub command: Option<String>,
+    pub builtin: Option<String>,
+    pub required: bool,
+}
+
+/// The `default` policy's gates of `f`, and its policy names.
+pub fn gate_views(f: &gates::format::GatesFile) -> (Vec<GateView>, Vec<String>) {
+    let gates = f
+        .policy_gates(gates::format::DEFAULT_POLICY)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, g)| GateView {
+            name: name.to_owned(),
+            command: g.argv.as_deref().map(crate::exec::display),
+            builtin: g.builtin.map(|b| b.name().to_owned()),
+            required: g.required,
+        })
+        .collect();
+    (gates, f.policy.keys().cloned().collect())
 }
 
 pub fn render(name: &str, source: &str, vars: &Vars) -> Result<String> {
@@ -166,13 +193,8 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),
             stack_agents: profile.agents.is_some(),
-            gates_policy: profile.gates.policy.clone(),
-            gates: profile.gates.gates.clone(),
-            any_ok_codes: profile
-                .gates
-                .gates
-                .iter()
-                .any(|g| !g.ok_exit_codes.is_empty()),
+            gates: gate_views(&profile.gates).0,
+            policies: gate_views(&profile.gates).1,
             ignored_dirs: ignored_dirs(&profile.meta.gitignore),
         }
     }

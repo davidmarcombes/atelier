@@ -1,36 +1,39 @@
-version = 1
-policy = "python-default"
+# Gates for a Python project (docs/gates-spec.md). Commands are plain: run
+# `gates` with the project's tools on PATH (an activated mise shell).
+v = 1
 
-[[gate]]
-name = "lint"
+[gate.lint]
 argv = ["ruff", "check"]
-timeout_secs = 120
-required_for_promote = true
+timeout_s = 120
 
-[[gate]]
-name = "format"
+[gate.format]
 argv = ["ruff", "format", "--check"]
-timeout_secs = 120
-required_for_promote = true
+timeout_s = 120
 
 # mypy and pytest run in the project's environment without becoming project
 # dependencies (`uv run --with`).
-[[gate]]
-name = "types"
+[gate.types]
 argv = ["uv", "run", "--with", "mypy", "mypy", "."]
-timeout_secs = 600
-required_for_promote = true
+timeout_s = 600
 
-[[gate]]
-name = "test"
+# pytest exits 5 when it collects no tests: this gate fails until the
+# project has a test.
+[gate.test]
 argv = ["uv", "run", "--with", "pytest", "pytest"]
-timeout_secs = 1800
-required_for_promote = true
-# 5: no tests collected (a new project has none yet).
-ok_exit_codes = [0, 5]
+timeout_s = 1800
 
-[[gate]]
-name = "secrets"
+[gate.secrets]
 argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
-timeout_secs = 300
-required_for_promote = true
+timeout_s = 300
+
+# Changing or deleting existing tests needs a human; adding tests is fine.
+[gate.tests-touched]
+builtin = "tests-touched"
+params = { paths = ["tests/**", "test_*.py", "*_test.py", "conftest.py"] }
+
+# A change to this file or .atelier/gates/ is checked with `gates check`.
+[gate.gates-config]
+builtin = "gates-config"
+
+[policy.default]
+gates = ["lint", "format", "types", "test", "secrets", "tests-touched", "gates-config"]

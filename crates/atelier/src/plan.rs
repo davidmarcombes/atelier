@@ -681,13 +681,8 @@ pub fn prepare(
             .map(|t| (t.name.clone(), t.tested_range()))
             .collect(),
         stack_agents: profile.agents.is_some(),
-        gates_policy: profile.gates.policy.clone(),
-        gates: profile.gates.gates.clone(),
-        any_ok_codes: profile
-            .gates
-            .gates
-            .iter()
-            .any(|g| !g.ok_exit_codes.is_empty()),
+        gates: templates::gate_views(&profile.gates).0,
+        policies: templates::gate_views(&profile.gates).1,
         ignored_dirs: templates::ignored_dirs(&profile.meta.gitignore),
     };
     let outputs = templates::outputs(profile, &vars)?;

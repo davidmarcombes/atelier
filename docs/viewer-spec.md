@@ -94,7 +94,7 @@ Columns: candidates, gates passed, promoted, median and p90 of
 `tokens_in+tokens_out`, median `cost_usd`, median `duration_s`. Each value
 shows how many candidates had it, e.g. `(12/30)`, and its tooltip says
 "cost known for 12/30 (1 not a number)". "Gates passed" also requires every
-gate with `required_for_promote = true` in `.atelier/gates.toml`. The home
+required gate of the `default` policy in `.atelier/gates.toml`. The home
 ledger tile adds the median `cost_usd` of promoted candidates among those
 recorded in the last 30 days, with how many had a cost.
 

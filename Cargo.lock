@@ -88,6 +88,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "cliout",
+ "gates",
  "include_dir",
  "insta",
  "issues",
@@ -2961,6 +2962,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "gates",
  "getrandom",
  "issues",
  "ledger",
@@ -2971,7 +2973,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-stream",
- "toml_edit",
  "tower",
 ]
 

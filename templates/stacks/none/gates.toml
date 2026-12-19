@@ -1,8 +1,18 @@
-version = 1
-policy = "none-default"
+# Gates for a project without a stack (docs/gates-spec.md). Add your own.
+v = 1
 
-[[gate]]
-name = "secrets"
+[gate.secrets]
 argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
-timeout_secs = 300
-required_for_promote = true
+timeout_s = 300
+
+# Changing or deleting existing tests needs a human; adding tests is fine.
+[gate.tests-touched]
+builtin = "tests-touched"
+params = { paths = ["test/**", "tests/**"] }
+
+# A change to this file or .atelier/gates/ is checked with `gates check`.
+[gate.gates-config]
+builtin = "gates-config"
+
+[policy.default]
+gates = ["secrets", "tests-touched", "gates-config"]

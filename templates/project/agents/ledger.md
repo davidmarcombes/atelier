@@ -9,9 +9,14 @@ anything. Tested with ledger {{ tested_versions.ledger }}.
 ```sh
 commit=$(jj log -r @ --no-graph -T commit_id)
 ledger record "$commit" --change-id "$(jj log -r @ --no-graph -T change_id)" \
-  --group bug:<short-id> --meta model=<model> --meta prompt=@prompt.md
-ledger attest "$commit" --check <gate-name> --outcome pass|fail|skip|error --meta log=@gate.log
+  --group bug:<short-id> --meta model=<model> --meta prompt=@prompt.md \
+  --meta base="$(jj log -r main --no-graph -T commit_id)"
+gates run --cand "$commit" --workspace .    # policy from the recorded base
 ```
+
+`gates run` attests each gate of the policy (`agents/gates.md`); attest
+other checks yourself:
+`ledger attest "$commit" --check <name> --outcome pass|fail|skip|error --meta log=@out.log`.
 
 - `--meta k=@path` stores a file as a blob; `k=@@text` is a literal starting
   with `@`.

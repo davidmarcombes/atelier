@@ -1,26 +1,31 @@
-version = 1
-policy = "rust-default"
+# Gates for a Rust project (docs/gates-spec.md). Commands are plain: run
+# `gates` with the project's tools on PATH (an activated mise shell).
+v = 1
 
-[[gate]]
-name = "fmt"
+[gate.fmt]
 argv = ["cargo", "fmt", "--check"]
-timeout_secs = 120
-required_for_promote = true
+timeout_s = 120
 
-[[gate]]
-name = "clippy"
+[gate.clippy]
 argv = ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]
-timeout_secs = 900
-required_for_promote = true
+timeout_s = 900
 
-[[gate]]
-name = "test"
+[gate.test]
 argv = ["cargo", "test"]
-timeout_secs = 1800
-required_for_promote = true
+timeout_s = 1800
 
-[[gate]]
-name = "secrets"
+[gate.secrets]
 argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
-timeout_secs = 300
-required_for_promote = true
+timeout_s = 300
+
+# Changing or deleting existing tests needs a human; adding tests is fine.
+[gate.tests-touched]
+builtin = "tests-touched"
+params = { paths = ["tests/**", "**/tests/**", "benches/**"] }
+
+# A change to this file or .atelier/gates/ is checked with `gates check`.
+[gate.gates-config]
+builtin = "gates-config"
+
+[policy.default]
+gates = ["fmt", "clippy", "test", "secrets", "tests-touched", "gates-config"]

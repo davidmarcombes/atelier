@@ -1,13 +1,12 @@
 //! End-to-end tests of `atelier run` and the job commands, on throwaway jj
 //! repositories under `<system temp>/atelier-it/jobs-<test>/`, with a fake
-//! agent and fake gates (`examples/fake_agent.rs`, `examples/fake_gates.rs`).
+//! agent and fake gates (`examples/fake_agent.rs`, `examples/fake_gates.rs`);
+//! one test runs the real `gates` with its `fake_gate` example.
 //!
 //! Needs jj, git and git-bug (`ATELIER_<TOOL>` or `PATH`, as atelier finds
 //! them) and the workspace's `ledger` and `issues` binaries next to
 //! `atelier` (`cargo test --workspace`). A test whose tools are missing
-//! prints `SKIPPED` and returns. Detaching, `cancel` and a really lost
-//! process are unix-only; on Windows the tests check that `--detach` and
-//! `cancel` refuse.
+//! prints `SKIPPED` and returns.
 
 #![allow(clippy::unwrap_used)]
 
@@ -56,6 +55,30 @@ fn example(name: &str) -> PathBuf {
     }
     assert!(path.exists(), "{} is missing", path.display());
     path
+}
+
+/// The workspace's real `gates` binary and its `fake_gate` example, built
+/// on first use if `cargo test` didn't build them.
+fn real_gates() -> (PathBuf, String) {
+    static BUILT: OnceLock<bool> = OnceLock::new();
+    let gates = sibling("gates");
+    let fake = bin_dir()
+        .join("examples")
+        .join(format!("fake_gate{}", std::env::consts::EXE_SUFFIX));
+    if !gates.exists() || !fake.exists() {
+        BUILT.get_or_init(|| {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            Command::new(cargo)
+                .args(["build", "-p", "gates", "--bins", "--examples", "--quiet"])
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+    }
+    assert!(
+        gates.exists() && fake.exists(),
+        "gates or fake_gate is missing"
+    );
+    (gates, fake.display().to_string().replace('\\', "/"))
 }
 
 struct Env {
@@ -871,4 +894,67 @@ fn a_profile_workspace_root_places_workspaces() {
     let doc = r.json();
     assert_eq!(doc["error"]["kind"], "invalid-harness");
     assert!(doc.to_string().contains("not a directory"), "{doc:#}");
+}
+
+/// The real `gates` (not the fake): the policy committed on `main` is run
+/// in the job's workspace and every gate is attested to the ledger.
+#[test]
+fn a_job_is_gated_by_the_real_gates() {
+    let Some(env) = setup("real-gates", 60) else {
+        return;
+    };
+    let (gates, fake) = real_gates();
+    let policy = format!(
+        "v = 1\n\
+         [gate.check]\nargv = [\"{fake}\", \"cat\", \"fake.txt\"]\n\
+         [gate.lint]\nargv = [\"{fake}\", \"fail\", \"4\"]\nrequired = false\n\
+         [gate.tests-touched]\nbuiltin = \"tests-touched\"\nparams = {{ paths = [\"tests/**\"] }}\n\
+         [policy.default]\ngates = [\"check\", \"lint\", \"tests-touched\"]\n"
+    );
+    std::fs::create_dir_all(env.repo.join(".atelier")).unwrap();
+    std::fs::write(env.repo.join(".atelier/gates.toml"), policy).unwrap();
+    env.tool("jj", &env.repo, &["commit", "-m", "gates policy"]);
+    env.tool("jj", &env.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    let jj = program("jj");
+    let (code, doc) = env.run(
+        &[],
+        &[
+            ("ATELIER_GATES", gates.to_str().unwrap()),
+            ("GATES_JJ", &jj),
+        ],
+    );
+    let r = &doc["result"];
+    assert_eq!(code, 0, "{doc:#}");
+    assert_eq!(r["outcome"], "gates-passed", "{doc:#}");
+    assert_eq!(r["gates"]["passed"], true);
+    let tree = r["candidate"]["tree"].as_str().unwrap();
+    let show = env.ledger_json(&["show", tree]);
+    let attests: Vec<&Value> = show["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["op"] == "attest")
+        .collect();
+    let got: Vec<(String, String)> = attests
+        .iter()
+        .map(|e| {
+            (
+                e["check"].as_str().unwrap().to_owned(),
+                e["outcome"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("check".into(), "pass".into()),
+            ("lint".into(), "fail".into()),
+            ("tests-touched".into(), "pass".into()),
+        ],
+        "{show:#}"
+    );
+    let meta = &attests[0]["meta"];
+    assert_eq!(meta["policy_name"], "default");
+    assert!(meta["definition"].as_str().unwrap().starts_with("sha256:"));
+    assert!(meta["log"]["blob"].is_string(), "{meta:#}");
 }

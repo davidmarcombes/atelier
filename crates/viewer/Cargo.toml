@@ -17,13 +17,14 @@ path = "src/main.rs"
 axum = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
+# The gates.toml format, to know which checks are required.
+gates = { path = "../gates" }
 issues = { path = "../issues" }
 ledger = { path = "../ledger" }
 maud = { workspace = true }
 serde = { workspace = true }
 notify = { workspace = true }
 time = { workspace = true }
-toml_edit = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 

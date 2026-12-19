@@ -230,6 +230,36 @@ impl Issues {
         }
     }
 
+    /// Add a comment to the issue `query` resolves to in `graph`.
+    pub fn comment(&self, graph: &Graph, query: &str, message: &str) -> Result<()> {
+        let issue = graph.resolve(query)?;
+        self.gb.comment(&issue.id, message)
+    }
+
+    /// `issues close`: comment `reason` (if any), remove the `state:` labels,
+    /// close. Returns the issue as it is now and whether anything changed;
+    /// closing a closed issue changes nothing.
+    pub fn close(&self, graph: &Graph, query: &str, reason: Option<&str>) -> Result<(Issue, bool)> {
+        let issue = graph.resolve(query)?;
+        if !issue.is_open() {
+            return Ok((issue.clone(), false));
+        }
+        if let Some(reason) = reason {
+            self.gb.comment(&issue.id, reason)?;
+        }
+        let remove: Vec<String> = issue
+            .states()
+            .into_iter()
+            .map(|s| s.label().to_owned())
+            .collect();
+        self.gb.remove_labels(&issue.id, &remove)?;
+        self.gb
+            .set_status(&issue.id, crate::gitbug::Status::Closed)?;
+        let mut updated = issue.with_changes(&[], &remove);
+        updated.status = crate::gitbug::Status::Closed;
+        Ok((updated, true))
+    }
+
     /// Body, comments and relations of the issue `query` resolves to in `graph`.
     pub fn detail(&self, graph: &Graph, query: &str) -> Result<Detail> {
         let issue = graph.resolve(query)?;

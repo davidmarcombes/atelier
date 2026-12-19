@@ -6,6 +6,7 @@
 //! - [`queue`]: undecided candidates, their facts, verdicts and marks.
 //! - [`stats`]: agreement between the rule and humans.
 
+pub mod decide;
 pub mod format;
 pub mod queue;
 pub mod rule;
@@ -399,4 +400,135 @@ pub fn stats_cmd(root: &Path, since: Option<&str>) -> Result<Output> {
         warnings: Vec::new(),
         code: 0,
     })
+}
+
+// ------------------------------------------------------------------ decisions
+
+/// `land`'s output.
+pub fn landed_output(l: &decide::Landed) -> Output {
+    let mut human = format!(
+        "landed {} on {} as {}{}\n",
+        l.candidate.short(),
+        l.bookmark,
+        cliout::short(&l.commit),
+        if l.rebased {
+            " (rebased, gates passed again)"
+        } else {
+            ""
+        }
+    );
+    if l.issue_closed {
+        human.push_str("issue closed\n");
+    }
+    match l.pushed {
+        Some(true) => human.push_str("pushed\n"),
+        Some(false) => human.push_str("push failed (see warnings)\n"),
+        None => {}
+    }
+    let mut warnings = Vec::new();
+    for w in &l.warnings {
+        let _ = writeln!(human, "warning: {w}");
+        warnings.push(("land", w.clone()));
+    }
+    let pushed = match l.pushed {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "-",
+    };
+    Output {
+        json: serde_json::json!({ "landed": l }),
+        human,
+        compact: cliout::line(&[
+            "landed",
+            l.candidate.as_str(),
+            l.tree.as_str(),
+            &l.commit,
+            &l.bookmark,
+            if l.rebased { "1" } else { "0" },
+            if l.issue_closed { "1" } else { "0" },
+            pushed,
+        ]) + "\n",
+        warnings,
+        code: 0,
+    }
+}
+
+/// `reject`'s (and `prune --yes`'s) output.
+pub fn rejected_output(done: &[decide::Rejected]) -> Output {
+    let mut human = String::new();
+    let mut compact = String::new();
+    let mut warnings = Vec::new();
+    for r in done {
+        let _ = writeln!(
+            human,
+            "{} {}: {}{}",
+            r.action,
+            r.tree.short(),
+            r.reason,
+            if r.issue_ready {
+                " (issue ready again)"
+            } else {
+                ""
+            }
+        );
+        push(
+            &mut compact,
+            &[
+                r.action.as_str(),
+                r.tree.as_str(),
+                if r.issue_ready { "1" } else { "0" },
+                r.reason.as_str(),
+            ],
+        );
+        for w in &r.warnings {
+            let _ = writeln!(human, "warning: {w}");
+            warnings.push(("review", w.clone()));
+        }
+    }
+    Output {
+        json: serde_json::json!({ "decided": done }),
+        human,
+        compact,
+        warnings,
+        code: 0,
+    }
+}
+
+/// `review prune`'s output: the marked candidates, and what was deleted.
+pub fn pruned_output(marked: &[Item], done: &[decide::Rejected], yes: bool) -> Output {
+    if yes {
+        let mut out = rejected_output(done);
+        if done.is_empty() {
+            out.human.push_str("nothing marked\n");
+        }
+        return out;
+    }
+    let mut human = String::new();
+    let mut compact = String::new();
+    for i in marked {
+        let _ = writeln!(
+            human,
+            "{}  {}  {}  {}",
+            i.tree.short(),
+            i.issue_short(),
+            i.marks.join(","),
+            title(i)
+        );
+        push(
+            &mut compact,
+            &["mark", i.tree.as_str(), i.issue_short(), &i.marks.join(",")],
+        );
+    }
+    human.push_str(if marked.is_empty() {
+        "nothing marked\n"
+    } else {
+        "run again with --yes to delete these\n"
+    });
+    Output {
+        json: serde_json::json!({ "marked": marked, "deleted": [] }),
+        human,
+        compact,
+        warnings: Vec::new(),
+        code: 0,
+    }
 }

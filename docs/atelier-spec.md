@@ -31,9 +31,17 @@ atelier [--format F] status [--repo <dir>]
 atelier [--format F] review [--group G] [--repo <dir>]
 atelier [--format F] review show <cand> [--repo <dir>]
 atelier [--format F] review stats [--since DATE] [--repo <dir>]
+atelier [--format F] review prune [--mark M] [--yes] [--repo <dir>]
 atelier [--format F] review check [--file F] [--repo <dir>]
 atelier [--format F] review schema
+atelier [--format F] land <cand> [--reason T] [--repo <dir>]
+atelier [--format F] reject <cand> --reason T [--repo <dir>]
+atelier [--format F] revise <cand> --reason T [--harness H] [--model M] [--prompt-file F]
+                                    [--policy P] [--detach] [--keep-workspace] [--repo <dir>]
 ```
+
+`land`, `reject`, `revise` and `review prune` decide (`docs/review-spec.md`
+§4, §5); their formats are in `docs/review-spec.md` §4.1.
 
 `review`, `review show` and `review stats` are read-only (formats in
 `docs/review-spec.md` §4.1). `review check` validates `.atelier/review.toml` (`docs/review-spec.md` §2;
@@ -68,7 +76,8 @@ An unreadable file is an `io` error.
   command produced (a partial `init` plan, the `sync` steps).
 - `--dry-run`: print what would run and change nothing. `init` prints its
   plan with each step's command; `doctor` lists the commands its checks run;
-  `sync` lists its commands in order. `run`, `cancel` and `jobs clean` refuse
+  `sync` lists its commands in order. `run`, `cancel`, `jobs clean`,
+  `land`, `reject`, `revise` and `review prune` refuse
   it (exit 4); the read-only job commands ignore it.
 - Human output goes to stdout; errors go to stderr as
   `atelier: <message>` followed by `  fix: <hint>`. Every command's `--help`
@@ -95,6 +104,7 @@ An unreadable file is an `io` error.
 | 8    | job outcome `no-change`: the agent changed nothing                      |
 | 9    | job outcome `failed` (agent error or timeout, a stage failed), or a lost job (`wait`) |
 | 10   | job outcome `cancelled`                                                 |
+| 11   | a review decision refused or not landed: `not-eligible`, `decided`, `conflict`, `gates-failed-after-rebase`, `rule-after-rebase` (`docs/review-spec.md` §4.1) |
 | 124  | `wait --timeout` expired                                                |
 
 `run` exits with its job's code; `wait` with the highest code among the jobs

@@ -1005,6 +1005,19 @@ fn gated_job(env: &Env, vars: &[(&str, &str)]) -> String {
         .to_owned()
 }
 
+/// `atelier <args>` with the real `gates` (land re-gates rebases).
+fn with_gates(env: &Env, args: &[&str]) -> Run {
+    let (gates, _) = real_gates();
+    let jj = program("jj");
+    env.atelier(
+        args,
+        &[
+            ("ATELIER_GATES", gates.to_str().unwrap()),
+            ("GATES_JJ", &jj),
+        ],
+    )
+}
+
 fn review_json(env: &Env, args: &[&str]) -> Value {
     let mut a = vec!["--json", "review"];
     a.extend_from_slice(args);
@@ -1040,4 +1053,285 @@ fn review_lists_a_gated_candidate_with_the_rules_verdict() {
 
     let stats = review_json(&env, &["stats"]);
     assert_eq!(stats["decisions"], 0);
+}
+
+impl Env {
+    /// `issues --json show <issue>`.
+    fn issue_json(&self) -> Value {
+        serde_json::from_str(&self.tool(
+            sibling("issues").to_str().unwrap(),
+            &self.repo,
+            &["--json", "show", &self.issue],
+        ))
+        .unwrap()
+    }
+
+    /// The commit `rev` names.
+    fn commit(&self, rev: &str) -> String {
+        self.tool(
+            "jj",
+            &self.repo,
+            &["log", "--no-graph", "-r", rev, "-T", "commit_id"],
+        )
+        .trim()
+        .to_owned()
+    }
+
+    /// Commit `file` = `text` on top of `main` and move `main` there.
+    fn advance_main(&self, file: &str, text: &str) {
+        self.tool("jj", &self.repo, &["new", "main"]);
+        let path = self.repo.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        self.tool(
+            "jj",
+            &self.repo,
+            &["commit", "-m", &format!("main: {file}")],
+        );
+        self.tool("jj", &self.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    }
+
+    /// The ledger events about `tree`.
+    fn events(&self, tree: &str) -> Vec<Value> {
+        self.ledger_json(&["show", tree])["events"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+/// A human lands a candidate whose base is still `main`'s tip: `main`
+/// moves to it, the ledger says who decided and what the rule said, the
+/// issue closes, and stats count the agreement.
+#[test]
+fn land_fast_forwards_main_and_records_the_decision() {
+    let Some(env) = setup("review-land", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let tree = gated_job(&env, &[]);
+    let r = with_gates(
+        &env,
+        &["--json", "land", &tree[..12], "--reason", "looks right"],
+    );
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let landed = &r.json()["landed"];
+    assert_eq!(landed["rebased"], false, "{landed:#}");
+    assert_eq!(landed["issue_closed"], true);
+    let main = env.commit("main");
+    assert_eq!(landed["commit"], main.as_str());
+    let tree_of_main = env.tool("git", &env.repo, &["rev-parse", "main^{tree}"]);
+    assert_eq!(tree_of_main.trim(), tree);
+
+    let promote = env
+        .events(&tree)
+        .into_iter()
+        .find(|e| e["op"] == "promote")
+        .expect("a promote event");
+    let meta = &promote["meta"];
+    assert_eq!(meta["decided_by"], "human");
+    assert_eq!(meta["review_mode"], "shadow");
+    assert_eq!(meta["rule_verdict"], "auto");
+    assert_eq!(meta["review_action"], "land");
+    assert_eq!(meta["reason"], "looks right");
+    assert!(meta["review_policy"]["blob"].is_string(), "{meta:#}");
+    assert_eq!(env.issue_json()["issue"]["status"], "closed");
+
+    let stats = review_json(&env, &["stats"]);
+    assert_eq!(
+        (stats["decisions"].as_u64(), stats["agreed"].as_u64()),
+        (Some(1), Some(1))
+    );
+    // Decided: the queue is empty and a second land refuses.
+    assert!(
+        review_json(&env, &[])["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let again = with_gates(&env, &["--json", "land", &tree]);
+    assert_eq!(again.code, 11);
+    assert_eq!(again.json()["error"]["kind"], "decided");
+}
+
+/// `main` moved: land duplicates the change onto the new tip, records the
+/// result (tagged `rebased_from`), gates it with the new base's policy, and
+/// promotes both trees. Stats count one attempt with `--without`.
+#[test]
+fn land_rebases_and_regates_when_main_moved() {
+    let Some(env) = setup("review-rebase", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let tree = gated_job(&env, &[]);
+    env.advance_main("other.txt", "unrelated\n");
+    let r = with_gates(&env, &["--json", "land", &tree]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let landed = &r.json()["landed"];
+    assert_eq!(landed["rebased"], true, "{landed:#}");
+    let t1 = landed["tree"].as_str().unwrap();
+    assert_ne!(t1, tree);
+    let ls = env.tool("git", &env.repo, &["ls-tree", "--name-only", "main"]);
+    assert!(ls.contains("fake.txt") && ls.contains("other.txt"), "{ls}");
+
+    let rebased = env.events(t1);
+    let record = rebased.iter().find(|e| e["op"] == "record").unwrap();
+    assert_eq!(record["meta"]["rebased_from"], tree.as_str());
+    assert!(
+        rebased
+            .iter()
+            .any(|e| e["op"] == "attest" && e["outcome"] == "pass")
+    );
+    assert!(rebased.iter().any(|e| e["op"] == "promote"));
+    assert!(env.events(&tree).iter().any(|e| e["op"] == "promote"));
+
+    let all = env.ledger_json(&["stats", "--group-prefix", "bug:"]);
+    let once = env.ledger_json(&[
+        "stats",
+        "--group-prefix",
+        "bug:",
+        "--without",
+        "rebased_from",
+    ]);
+    assert_eq!(all["buckets"][0]["candidates"], 2);
+    assert_eq!(once["buckets"][0]["candidates"], 1);
+    assert_eq!(once["buckets"][0]["promoted"], 1);
+}
+
+/// A conflict lands nothing and marks the candidate; so does a rebase that
+/// fails the gates of the new base's policy. Only `prune --yes` deletes.
+#[test]
+fn conflicts_and_failed_rebases_are_marked_not_landed() {
+    let Some(env) = setup("review-conflict", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let conflicting = gated_job(&env, &[("FAKE_AGENT_FILE", "README.md")]);
+    env.advance_main("README.md", "shop, changed on main\n");
+    let main_before = env.commit("main");
+    let r = with_gates(&env, &["--json", "land", &conflicting]);
+    assert_eq!(r.code, 11, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(r.json()["error"]["kind"], "conflict");
+    assert_eq!(env.commit("main"), main_before);
+    let q = review_json(&env, &[]);
+    assert_eq!(q["marked"][0]["tree"], conflicting.as_str(), "{q:#}");
+    assert_eq!(q["marked"][0]["marks"][0], "conflict");
+
+    let listed = review_json(&env, &["prune"]);
+    assert_eq!(listed["marked"].as_array().unwrap().len(), 1);
+    assert!(env.events(&conflicting).iter().all(|e| e["op"] != "delete"));
+    let pruned = review_json(&env, &["prune", "--yes"]);
+    assert_eq!(pruned["decided"][0]["action"], "prune", "{pruned:#}");
+    let delete = env
+        .events(&conflicting)
+        .into_iter()
+        .find(|e| e["op"] == "delete")
+        .unwrap();
+    assert_eq!(delete["meta"]["decided_by"], "human");
+    assert_eq!(delete["meta"]["review_action"], "prune");
+}
+
+/// The new base's policy is what a rebase is judged by: a gate added on
+/// `main` that the candidate fails stops the land, and both trees are
+/// marked.
+#[test]
+fn a_rebase_judged_by_the_new_policy_can_fail() {
+    let Some(env) = setup("review-regate", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let tree = gated_job(&env, &[]);
+    let (_, fake) = real_gates();
+    env.advance_main(
+        ".atelier/gates.toml",
+        &format!(
+            "v = 1\n[gate.check]\nargv = [\"{fake}\", \"pass\"]\n\
+             [gate.needs]\nargv = [\"{fake}\", \"fail\", \"3\"]\n\
+             [policy.default]\ngates = [\"check\", \"needs\"]\n"
+        ),
+    );
+    let r = with_gates(&env, &["--json", "land", &tree]);
+    assert_eq!(r.code, 11, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(r.json()["error"]["kind"], "gates-failed-after-rebase");
+    let q = review_json(&env, &[]);
+    let marked: Vec<(String, String)> = q["marked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["tree"].as_str().unwrap().to_owned(),
+                i["marks"][0].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        marked.contains(&(tree.clone(), "stale-gates".to_owned())),
+        "{q:#}"
+    );
+    assert!(marked.iter().any(|(_, m)| m == "failed"), "{q:#}");
+}
+
+/// Reject: deleted with the reason, which reaches the issue. Revise: the
+/// same, then a job continues from the candidate, keeps the original base,
+/// and records `revises`.
+#[test]
+fn reject_and_revise_send_the_reason_to_the_issue() {
+    let Some(env) = setup("review-reject", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let first = gated_job(&env, &[]);
+    let r = env.atelier(&["--json", "reject", &first, "--reason", "wrong file"], &[]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let delete = env
+        .events(&first)
+        .into_iter()
+        .find(|e| e["op"] == "delete")
+        .unwrap();
+    assert_eq!(delete["reason"], "wrong file");
+    assert_eq!(delete["meta"]["review_action"], "reject");
+    let issue = env.issue_json();
+    assert!(issue.to_string().contains("wrong file"), "{issue:#}");
+    assert_eq!(issue["issue"]["status"], "open");
+
+    let second = gated_job(&env, &[("FAKE_AGENT_FILE", "src/second.txt")]);
+    let base = env.events(&second)[0]["meta"]["base"].clone();
+    let (gates, _) = real_gates();
+    let jj = program("jj");
+    let r = env.atelier(
+        &[
+            "--json",
+            "revise",
+            &second,
+            "--reason",
+            "also add notes",
+            "--harness",
+            "fake",
+        ],
+        &[
+            ("ATELIER_GATES", gates.to_str().unwrap()),
+            ("GATES_JJ", &jj),
+            ("FAKE_AGENT_FILE", "notes.txt"),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let result = &r.json()["result"];
+    assert_eq!(result["outcome"], "gates-passed", "{result:#}");
+    let third = result["candidate"]["tree"].as_str().unwrap();
+    let record = env.events(third)[0].clone();
+    assert_eq!(record["meta"]["revises"], second.as_str());
+    assert_eq!(record["meta"]["base"], base);
+    let ls = env.tool("git", &env.repo, &["ls-tree", "-r", "--name-only", third]);
+    assert!(
+        ls.contains("src/second.txt") && ls.contains("notes.txt"),
+        "{ls}"
+    );
+    assert_eq!(
+        env.events(&second)
+            .iter()
+            .find(|e| e["op"] == "delete")
+            .unwrap()["meta"]["review_action"],
+        "revise"
+    );
 }

@@ -513,6 +513,7 @@ mod tests {
                 policy: None,
                 keep_workspace: false,
                 detach: false,
+                revise: None,
             },
             issue: None,
             harness: HarnessInfo {

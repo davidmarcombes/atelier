@@ -25,6 +25,20 @@ pub struct JobSpec {
     pub policy: Option<String>,
     pub keep_workspace: bool,
     pub detach: bool,
+    /// A revision job (`atelier revise`): the workspace starts at the
+    /// revised candidate's commit, while `base` stays the original base
+    /// (docs/review-spec.md §5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revise: Option<Revise>,
+}
+
+/// The candidate a revision job continues from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revise {
+    /// Its tree (recorded as `revises`).
+    pub tree: String,
+    /// The commit holding it, where the workspace starts.
+    pub commit: String,
 }
 
 /// The stages of a job, in order (docs/atelier-spec.md, "run").

@@ -49,6 +49,7 @@ pub struct Request {
     pub policy: Option<String>,
     pub keep_workspace: bool,
     pub detach: bool,
+    pub revise: Option<spec::Revise>,
 }
 
 /// Validate a request against the project and its profiles, and create the
@@ -100,6 +101,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         policy: req.policy.clone(),
         keep_workspace: req.keep_workspace,
         detach: req.detach,
+        revise: req.revise.clone(),
     };
     let template = config
         .workspaces

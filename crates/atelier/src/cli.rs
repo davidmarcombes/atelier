@@ -95,6 +95,23 @@ pub enum Command {
   atelier review stats --since 2026-12-01
   atelier review check")]
     Review(ReviewArgs),
+    /// Approve a candidate: put it on the target bookmark (rebasing and
+    /// re-gating it if the bookmark moved), promote it, close its issue.
+    #[command(after_help = "Examples:
+  atelier land 4b825dc
+  atelier land 4b825dc --reason \"reviewed the parser change\"")]
+    Land(LandArgs),
+    /// Reject a candidate: delete it with a reason, which goes to the issue
+    /// so the next job sees it; the issue is ready again.
+    #[command(after_help = "Examples:
+  atelier reject 4b825dc --reason \"fixes the symptom, not the parser\"")]
+    Reject(RejectArgs),
+    /// Reject a candidate and start a job that continues from it, with the
+    /// reason in its prompt.
+    #[command(after_help = "Examples:
+  atelier revise 4b825dc --reason \"also handle CRLF\"
+  atelier revise 4b825dc --reason \"add a test\" --detach")]
+    Revise(ReviseArgs),
     /// Run a job created by `run --detach` (internal).
     #[command(name = "__job-exec", hide = true)]
     JobExec(JobExecArgs),
@@ -133,6 +150,58 @@ pub struct RunArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct LandArgs {
+    /// Candidate: tree id (or a unique prefix), or a revision.
+    pub candidate: String,
+    /// Why, recorded with the decision.
+    #[arg(long)]
+    pub reason: Option<String>,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct RejectArgs {
+    /// Candidate: tree id (or a unique prefix), or a revision.
+    pub candidate: String,
+    /// Why (required): recorded, and added to the issue for the next job.
+    #[arg(long)]
+    pub reason: String,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviseArgs {
+    /// Candidate: tree id (or a unique prefix), or a revision.
+    pub candidate: String,
+    /// What to change (required): recorded, and added to the issue, so the
+    /// revision job's prompt has it.
+    #[arg(long)]
+    pub reason: String,
+    /// Harness profile (default: jobs.harness in .atelier/project.toml).
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Model (default: the harness's `default_model`).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// File appended to the rendered prompt.
+    #[arg(long)]
+    pub prompt_file: Option<PathBuf>,
+    /// Gate policy, passed to `gates run --policy`.
+    #[arg(long)]
+    pub policy: Option<String>,
+    /// Print the job id and run in the background.
+    #[arg(long)]
+    pub detach: bool,
+    /// Keep the workspace after the job.
+    #[arg(long)]
+    pub keep_workspace: bool,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct ReviewArgs {
     /// Only this group (`bug:<issue>`).
@@ -151,6 +220,11 @@ pub enum ReviewAction {
   atelier review show 4b825dc
   atelier review show @-")]
     Show(ReviewShowArgs),
+    /// Delete the candidates marked for delete (lists them without --yes).
+    #[command(after_help = "Examples:
+  atelier review prune
+  atelier review prune --mark failed --yes")]
+    Prune(ReviewPruneArgs),
     /// How often the rule and humans agree (shadow mode's evidence).
     #[command(after_help = "Examples:
   atelier review stats
@@ -171,6 +245,18 @@ pub enum ReviewAction {
 pub struct ReviewShowArgs {
     /// Candidate: tree id (or a unique prefix), or a revision.
     pub candidate: String,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewPruneArgs {
+    /// Only candidates with this mark (`failed`, `stale-gates`, `conflict`).
+    #[arg(long)]
+    pub mark: Option<String>,
+    /// Delete them; without it, only list them.
+    #[arg(long)]
+    pub yes: bool,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -446,6 +532,13 @@ impl Cli {
         let changes = match &self.command {
             Command::Run(_) => Some("run"),
             Command::Cancel(_) => Some("cancel"),
+            Command::Land(_) => Some("land"),
+            Command::Reject(_) => Some("reject"),
+            Command::Revise(_) => Some("revise"),
+            Command::Review(ReviewArgs {
+                action: Some(ReviewAction::Prune(_)),
+                ..
+            }) => Some("review prune"),
             Command::Jobs(JobsArgs {
                 action: Some(JobsAction::Clean(_)),
                 ..
@@ -466,13 +559,42 @@ impl Cli {
                 Err(e) => Outcome::err(e),
             },
             Command::Sync(a) => self.sync(a),
-            Command::Run(a) => self.run_job(a),
+            Command::Run(a) => self.run_job(a.repo.as_deref(), a.detach, |_| {
+                Ok(crate::jobs::Request {
+                    issue: a.issue.clone(),
+                    harness: a.harness.clone(),
+                    model: a.model.clone(),
+                    base: a.base.clone(),
+                    prompt_file: a.prompt_file.clone(),
+                    policy: a.policy.clone(),
+                    keep_workspace: a.keep_workspace,
+                    detach: a.detach,
+                    revise: None,
+                })
+            }),
             Command::Jobs(a) => wrap(jobs_cmd(a)),
             Command::Wait(a) => wrap(wait(a)),
             Command::Logs(a) => wrap(logs(a, self.format.resolve())),
             Command::Cancel(a) => wrap(cancel(a)),
             Command::Status(a) => wrap(status(a)),
             Command::Review(a) => wrap(review_cmd(a)),
+            Command::Land(a) => wrap(land_cmd(a)),
+            Command::Reject(a) => wrap(reject_cmd(a)),
+            Command::Revise(a) => self.run_job(a.repo.as_deref(), a.detach, |root| {
+                let (rejected, item) =
+                    crate::review::decide::reject(root, &a.candidate, &a.reason, "revise")?;
+                for w in &rejected.warnings {
+                    eprintln!("atelier: warning: {w}");
+                }
+                let mut req = crate::review::decide::revision_request(root, &item)?;
+                req.harness.clone_from(&a.harness);
+                req.model.clone_from(&a.model);
+                req.prompt_file.clone_from(&a.prompt_file);
+                req.policy.clone_from(&a.policy);
+                req.keep_workspace = a.keep_workspace;
+                req.detach = a.detach;
+                Ok(req)
+            }),
             Command::CtrlBreak(a) => match crate::proc::ctrl_break(a.pid) {
                 Ok(()) => Outcome::ok(Output {
                     json: serde_json::json!({ "sent": a.pid }),
@@ -493,23 +615,21 @@ impl Cli {
         }
     }
 
-    fn run_job(&self, a: &RunArgs) -> Outcome {
+    /// Create a job from the request `make` builds, then run it (or start
+    /// it detached).
+    fn run_job(
+        &self,
+        repo: Option<&Path>,
+        detach: bool,
+        make: impl FnOnce(&Path) -> Result<crate::jobs::Request>,
+    ) -> Outcome {
         let format = self.format.resolve();
         let prepared = (|| {
-            let root = repo_root(a.repo.as_deref())?;
-            if a.detach {
+            let root = repo_root(repo)?;
+            if detach {
                 crate::proc::require("detach", "atelier run --detach")?;
             }
-            let req = crate::jobs::Request {
-                issue: a.issue.clone(),
-                harness: a.harness.clone(),
-                model: a.model.clone(),
-                base: a.base.clone(),
-                prompt_file: a.prompt_file.clone(),
-                policy: a.policy.clone(),
-                keep_workspace: a.keep_workspace,
-                detach: a.detach,
-            };
+            let req = make(&root)?;
             crate::jobs::create(&root, &req)
         })();
         let (rt, harness, mut job) = match prepared {
@@ -526,7 +646,7 @@ impl Cli {
                 ),
             ));
         }
-        if a.detach {
+        if detach {
             if let Err(e) = crate::jobs::detach::start(&rt, &job.id) {
                 return Outcome::err(e);
             }
@@ -763,11 +883,33 @@ impl Cli {
     }
 }
 
+fn land_cmd(a: &LandArgs) -> Result<Output> {
+    let root = repo_root(a.repo.as_deref())?;
+    let l = crate::review::decide::land(
+        &root,
+        &a.candidate,
+        crate::review::decide::DecidedBy::Human,
+        a.reason.as_deref(),
+    )?;
+    Ok(crate::review::landed_output(&l))
+}
+
+fn reject_cmd(a: &RejectArgs) -> Result<Output> {
+    let root = repo_root(a.repo.as_deref())?;
+    let (r, _) = crate::review::decide::reject(&root, &a.candidate, &a.reason, "reject")?;
+    Ok(crate::review::rejected_output(&[r]))
+}
+
 fn review_cmd(a: &ReviewArgs) -> Result<Output> {
     match &a.action {
         None => crate::review::queue_cmd(&repo_root(a.repo.as_deref())?, a.group.as_deref()),
         Some(ReviewAction::Show(s)) => {
             crate::review::show_cmd(&repo_root(s.repo.as_deref())?, &s.candidate)
+        }
+        Some(ReviewAction::Prune(p)) => {
+            let root = repo_root(p.repo.as_deref())?;
+            let (marked, done) = crate::review::decide::prune(&root, p.mark.as_deref(), p.yes)?;
+            Ok(crate::review::pruned_output(&marked, &done, p.yes))
         }
         Some(ReviewAction::Stats(s)) => {
             crate::review::stats_cmd(&repo_root(s.repo.as_deref())?, s.since.as_deref())

@@ -11,7 +11,7 @@ use cliout::{flag, push};
 use serde_json::{Value, json};
 
 use crate::api::{Issues, NewIssue};
-use crate::gitbug::{GitBug, Status};
+use crate::gitbug::GitBug;
 use crate::graph::{Graph, IssueRef, Node};
 use crate::lint::{self, Finding};
 use crate::model::{self, Issue, Kind, Prio, Relation, State};
@@ -580,19 +580,8 @@ fn close(gb: &GitBug, a: &CloseArgs) -> Result<Output> {
             cliout::line(&["closed", issue.short(), "0"]) + "\n",
         ));
     }
-    if let Some(reason) = &a.reason {
-        gb.comment(&issue.id, reason)?;
-    }
-    let remove: Vec<String> = issue
-        .states()
-        .into_iter()
-        .map(|s| s.label().to_owned())
-        .collect();
-    gb.remove_labels(&issue.id, &remove)?;
-    gb.set_status(&issue.id, Status::Closed)?;
-
-    let mut updated = issue.with_changes(&[], &remove);
-    updated.status = Status::Closed;
+    let (updated, _) =
+        Issues::from_git_bug(gb.clone()).close(&g, &issue.id, a.reason.as_deref())?;
     let unblocked = g.unblocked_by_closing(&issue.id);
     let mut human = format!("{}: closed", issue.short());
     if !unblocked.is_empty() {

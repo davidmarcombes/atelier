@@ -280,6 +280,13 @@ fn prepare(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Sto
         std::fs::create_dir_all(parent)
             .map_err(|e| fail(format!("creating {}: {e}", parent.display())))?;
     }
+    // A revision starts from the revised candidate; its base stays the
+    // original one (docs/review-spec.md §5.2).
+    let start = job
+        .spec
+        .revise
+        .as_ref()
+        .map_or(*base, |r| r.commit.as_str());
     tool(
         root,
         &[
@@ -289,7 +296,7 @@ fn prepare(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Sto
             "--name",
             &job.id,
             "-r",
-            base,
+            start,
             "-m",
             &description(job),
             &ws_arg,
@@ -464,7 +471,8 @@ fn snapshot(ctx: &Ctx<'_>, job: &Job, found: &mut Found) -> Result<Option<Stop>,
     let base = job.base.clone().unwrap_or_default();
     // Compare trees, not jj's `empty`: an agent that committed itself
     // leaves `@` empty with the work in `@-` (jobs-spike §1).
-    if tree == tree_of(root, &base)? {
+    let revised = job.spec.revise.as_ref().map(|r| r.tree.as_str());
+    if tree == tree_of(root, &base)? || revised == Some(tree.as_str()) {
         return Ok(Some(Stop::NoChange));
     }
     found.candidate = Some(Candidate {
@@ -507,6 +515,9 @@ fn record(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
         ctx.rt.file(&job.id, "prompt.md").display()
     ));
     entries.push(format!("job={}", job.id));
+    if let Some(r) = &job.spec.revise {
+        entries.push(format!("revises={}", r.tree));
+    }
     let meta = entries
         .iter()
         .map(|e| e.parse::<ledger::cli::MetaArg>())

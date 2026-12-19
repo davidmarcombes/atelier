@@ -147,6 +147,27 @@ one (4+ characters), or a revision whose tree is recorded.
 
 `review prune` is the one command that acts on marks, and it asks first.
 
+Decisions: `land` → `{"landed": {"candidate", "tree", "commit",
+"bookmark", "rebased", "decided_by", "issue_closed", "pushed": true |
+false | null, "warnings"}}`; compact `landed <candidate> <tree> <commit>
+<bookmark> <rebased 0|1> <issue_closed 0|1> <pushed 0|1|->`. `reject` and
+`review prune --yes` → `{"decided": [{"tree", "action", "reason",
+"issue_ready", "warnings"}]}`; compact `<action> <tree> <issue_ready 0|1>
+<reason>`. `review prune` without `--yes` → `{"marked": [item], "deleted":
+[]}`, compact `mark <tree> <issue> <marks>`. `revise` prints what `run`
+prints for the revision job. The four refuse `--dry-run` (exit 4).
+
+A decision that is refused, or a land that doesn't happen, exits 11 with
+`error.kind`:
+
+| Kind | When |
+|------|------|
+| `not-eligible` | gates not run or failed, marked, no recorded `base`, a rebase made by `land` (land its original), or (rule) the mode is not `auto` or the verdict is `human` |
+| `decided` | already promoted or deleted |
+| `conflict` | the rebase onto the target's tip conflicts (§5.1) |
+| `gates-failed-after-rebase` | the rebased tree's required gates failed |
+| `rule-after-rebase` | a rule decision, and the rule says `human` on the rebased tree |
+
 ### 4.2 One candidate per issue
 
 An issue has at most one candidate waiting for a decision (§10):
@@ -167,19 +188,22 @@ An issue has at most one candidate waiting for a decision (§10):
 
 ### 5.1 `atelier land`
 
-Takes `<git-common-dir>/atelier/land.lock` (one land at a time per repo).
+Takes `<git-common-dir>/atelier/runtime/review/land.lock` (one land at a
+time per repo).
 Let T0 be the candidate's tree, M0 its `base`, M1 the tip of the target
 bookmark (the configured `base`, default `main`).
 
 1. **M1 = M0:** the candidate's commit goes on `main` as is.
-2. **M1 ≠ M0:** `jj duplicate <cand> -d M1`. The original is untouched.
+2. **M1 ≠ M0:** `jj duplicate M0..<cand> --onto M1`. The original is untouched.
    - **Conflict:** abandon the duplicate, decide nothing, report
      `conflict` (the candidate is marked `conflict`). The human rejects or
      revises.
    - **Clean:** a new tree T1. Record it (same group, `base` = M1, tagged
      `rebased_from` = T0, `job` copied; §6.1), run `gates` on it in a
      temporary workspace (policy from M1, the new base), and evaluate the
-     rule again. Gates fail: decide nothing, report
+     rule again. The temporary workspace is `land-<tree12>`, made like a
+     job's (`[jobs] workspace`), and forgotten and removed afterwards.
+     Gates fail: decide nothing, report
      `gates-failed-after-rebase` (T0 is marked `stale-gates`).
      A human approval carries over to a clean rebase whose gates pass; a
      rule approval requires the rule to say `auto` again on T1.
@@ -196,7 +220,9 @@ bookmark (the configured `base`, default `main`).
 but whose recorded `base` stays the original base M0. So the gate policy,
 `tests-touched` and the review diff are all still measured from M0, never
 from agent-written code. The new candidate carries `revises = <T0>`; the
-prompt includes the human's reason.
+prompt includes the human's reason. The job's `spec.revise = {"tree",
+"commit"}` (`runtime-spec.md`); an agent that leaves T0 as it is ends with
+`no-change`.
 
 ## 6. What decisions record
 

@@ -97,6 +97,12 @@ pub enum Error {
         context: String,
         source: std::io::Error,
     },
+
+    /// A review command refused, or `land` stopped without landing
+    /// (docs/review-spec.md): `why` is `not-eligible`, `conflict`,
+    /// `gates-failed-after-rebase`, `rule-after-rebase` or `decided`.
+    #[error("{message}")]
+    Review { why: &'static str, message: String },
 }
 
 fn tail(stderr: &str) -> String {
@@ -126,6 +132,7 @@ impl Error {
             | Error::InvalidHarness { .. }
             | Error::UnknownJob(_) => 5,
             Error::CommandFailed { .. } | Error::ToolFailed { .. } => 6,
+            Error::Review { .. } => 11,
         }
     }
 
@@ -146,6 +153,7 @@ impl Error {
             Error::CommandFailed { .. } => "command-failed",
             Error::ToolFailed { .. } => "tool-failed",
             Error::Io { .. } => "io",
+            Error::Review { why, .. } => why,
         }
     }
 
@@ -185,6 +193,16 @@ impl Error {
                 "fix the cause shown above, then re-run; finished steps are skipped".to_owned()
             }
             Error::Io { .. } => "check the path and its permissions".to_owned(),
+            Error::Review { why, .. } => match *why {
+                "conflict" => {
+                    "reject it, or `atelier revise` it so an agent redoes it on the new tip"
+                        .to_owned()
+                }
+                "gates-failed-after-rebase" => {
+                    "the rebased change fails the gates: reject or revise it".to_owned()
+                }
+                _ => "see `atelier review show <candidate>`".to_owned(),
+            },
         }
     }
 }

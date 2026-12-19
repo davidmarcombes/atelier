@@ -109,6 +109,10 @@ stops its issue, and removes its directory and workspace.
 ```
 
 `spec` is the request as given; the other fields are what it resolved to.
+A revision job (`atelier revise`, `review-spec.md` §5.2) also has
+`spec.revise = {"tree", "commit"}`: the workspace starts at that commit
+instead of `base`, the record carries `revises = <tree>`, and leaving the
+tree unchanged is `no-change`.
 `workspace` is computed when the job is created; `issue`, `harness.key` and
 `base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
 process group; on Windows its tree is the Job Object

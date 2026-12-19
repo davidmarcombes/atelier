@@ -41,7 +41,7 @@ max_changed_lines = 200  # added + removed lines, text files (default 200)
 max_changed_files = 10   # (default 10)
 issue_types = ["bug", "chore"]          # empty or absent: any type
 always_human = [                        # globs (gates-spec syntax); any change here → human
-  ".atelier/**", "AGENTS.md", "agents/**",
+  ".atelier/**", ".claude/**", "AGENTS.md", "agents/**",
   "Cargo.toml", "**/Cargo.toml", "Cargo.lock",
   ".github/**", "docs/decisions/**",
 ]

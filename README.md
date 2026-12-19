@@ -1,38 +1,83 @@
 # atelier
 
 My personal software workshop: a local-first toolset for running AI coding
-agents on artisan-scale projects.
+agents on small projects, on one machine, without losing track of what
+they did.
 
-**Status:** the `ledger` CLI is implemented (all 12 commands, multi-machine
-sync, `stats` over well-known meta keys such as tokens and cost), with unit
-and end-to-end tests. `issues`, a planning layer on top of
-[git-bug](https://github.com/git-bug/git-bug), adds relations, a ready queue
-and validated labels (SHA-1 repositories only, for now). `atelier-view` is a
-local web UI over both, with an efficiency page comparing harnesses and
-models. Every CLI prints compact, tab-separated output when piped. `atelier`
-sets projects up (`init`, with rust, python, node and none stack profiles),
-checks a machine and a repository (`doctor`) and syncs code, issues and the
-ledger (`sync`), and runs agent jobs: `atelier run <issue>` puts an agent on
-an issue in a fresh jj workspace, then records and gates what it produced
-(`--detach`, `wait`, `logs`, `cancel` and `status` for background jobs).
-`gates` runs a project's gate policy, read from the candidate's base commit,
-and attests each result to the ledger. The orchestrator is next.
+You file an issue; atelier puts an agent on it in a throwaway jj workspace,
+records what it produced, runs the project's gates on it, and then either
+waits for you to land, reject or revise it, or lands it itself if the
+project's review policy allows. Every step leaves a fact in an append-only
+ledger stored in git, so you can always ask why a commit is on `main`,
+which agent and model wrote it, what it cost, and which checks it passed.
+
+## What it does
+
+```sh
+issues new "Parser drops the last line" --type bug   # plan the work
+atelier run 37014a0                     # an agent works on it, in its own workspace
+atelier review                          # what waits for a decision, and why
+atelier land 6f3e                       # approve: main moves, the issue closes
+atelier reject 6f3e --reason "…"        # or send it back, with the reason
+atelier revise 6f3e --reason "…"        # or have an agent redo it from there
+```
+
+- **Planning.** `issues` adds priorities, types, relations (blocks, parent),
+  a ready queue and validated labels on top of
+  [git-bug](https://github.com/git-bug/git-bug), so issues live in the repo
+  too.
+- **Jobs.** `atelier run <issue>` creates a jj workspace from `main`, renders
+  a prompt from the issue, runs the agent through a harness profile (Claude
+  Code by default; sandboxed variants with bwrap, podman or WSL), snapshots
+  the result, records it in the ledger and runs the gates. Jobs can run in
+  the background (`--detach`, `wait`, `logs`, `cancel`, `status`), with time
+  limits and whole-process-tree cleanup on every OS.
+- **Gates.** `gates` runs the project's checks (`.atelier/gates.toml`: tests,
+  lints, secret scanning, "tests touched", ...) on a candidate. The policy is
+  read from the candidate's base commit, never from what the agent wrote, and
+  each result is attested in the ledger.
+- **Review and landing.** `.atelier/review.toml` says who decides: `human`,
+  `shadow` (the rule computes a verdict, a human still decides, and
+  `atelier review stats` shows how often they agree) or `auto` (the rule
+  lands small changes to allowed paths). Landing rebases onto a moved `main`
+  and runs the gates again. Only a human deletes a candidate. One candidate
+  per issue: an issue waiting for review is not picked again.
+- **The ledger.** `ledger` records facts about candidates (git trees):
+  recorded, attested, promoted, deleted, with metadata such as harness,
+  model, tokens, cost and duration. `ledger why`, `ledger stats` (compare
+  harnesses and models), and `ledger sync` between machines.
+- **Project setup.** `atelier init` sets up a repository with a stack
+  profile (rust, python, node or none): jj, the ledger, issues, gates and a
+  review policy. `atelier doctor` checks the machine and the repository;
+  `atelier sync` syncs code, issues and the ledger.
+- **Viewer.** `atelier-view` is a local, read-only web UI over the ledger and
+  the issues, with an efficiency page comparing harnesses and models.
+
+Every CLI has `--format human|json|compact` and prints compact,
+tab-separated output when piped, so agents can drive it as well as people.
+
+**Status:** everything above is implemented and tested on Linux and
+Windows (macOS runs in CI, non-blocking). Specs are still drafts and may change. Not done yet: an
+orchestrator that schedules jobs on its own, several candidates per issue,
+work spread over several machines, and a review page in the viewer.
 
 ## The three layers
 
 1. **Trial layer.** jj workspaces, colocated with git. Agents thrash freely
    there and roll back cheaply.
 2. **Factory ledger.** `ledger`, a small Rust CLI that records *facts* about
-   candidates (git trees): recorded, attested, promoted, deleted. Events are
-   append-only JSONL, one file per machine, kept on the orphan ref
-   `refs/ledger/main`. SQLite is only a local cache.
-3. **Code store.** git, driven through jj. Only clean, intentionally promoted
-   states land here.
+   candidates. Events are append-only JSONL, one file per machine, kept on
+   the orphan ref `refs/ledger/main`. SQLite is only a local cache.
+3. **Code store.** git, driven through jj. Only clean, intentionally landed
+   states reach `main`.
 
-An orchestrator (planned) drives jj and calls `ledger`. The ledger itself
-orchestrates nothing. The design and the tools it reuses fit on one page:
-[docs/design.md](docs/design.md). Details are in [docs/architecture.md](docs/architecture.md),
-[docs/ledger-spec.md](docs/ledger-spec.md) and [docs/decisions/](docs/decisions/).
+The ledger orchestrates nothing; `atelier` drives jj and calls the ledger,
+`issues` and `gates` through their libraries. The design and the tools it
+reuses fit on one page: [docs/design.md](docs/design.md). Details are in
+[docs/architecture.md](docs/architecture.md), the specs in [docs/](docs/)
+(start with [docs/atelier-spec.md](docs/atelier-spec.md) and
+[docs/review-spec.md](docs/review-spec.md)) and the decisions in
+[docs/decisions/](docs/decisions/).
 
 ## Repo map
 
@@ -42,12 +87,12 @@ agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
-crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs
+crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs, review and landing
 crates/gates/           the gates CLI: runs gate policies, attests results
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
 crates/proctree/        process trees on every OS (stop, kill, timeouts, detach)
 crates/winproc/         Windows process calls (Job Objects, Ctrl-Break); empty elsewhere
-templates/              stack and harness profiles, project templates, tested tool versions
+templates/              stack profiles (gates, review policy), harness profiles, project templates
 mise.toml               jj, git-bug and gitleaks versions CI installs
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests

@@ -14,7 +14,7 @@ max_changed_files = 10
 issue_types = ["bug", "chore"]
 # A change to any of these always needs a person.
 always_human = [
-  ".atelier/**", "AGENTS.md", "CLAUDE.md", "agents/**", "mise.toml",
+  ".atelier/**", ".claude/**", "AGENTS.md", "CLAUDE.md", "agents/**", "mise.toml",
   ".gitignore", ".gitattributes", ".github/**", "docs/decisions/**",
   "pyproject.toml", "uv.lock", "requirements*.txt",
 ]

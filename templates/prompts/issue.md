@@ -18,9 +18,12 @@ You are working on issue {{ issue.short }} ({{ issue.type or "untyped" }}{% if i
 ## How to work
 
 - Your working directory is a fresh workspace at commit {{ job.base[:12] }}. Edit
-  files there to resolve the issue; run the project's tests if you can.
+  files there to resolve the issue.
+- Before you stop, run the project's gate commands (listed in
+  `agents/gates.md`) and fix what fails. Only the build, test and lint
+  commands the project allows will run; if you need another, say so.
 - Do not commit, describe or rebase, do not create or move bookmarks, and do
-  not run `ledger` or `issues`. When you stop, atelier snapshots this
-  directory, runs the gates and records the result.
+  not run `ledger`, `issues`, `atelier` or `gates run`. When you stop,
+  atelier snapshots this directory, runs the gates and records the result.
 - Stop when the issue is resolved, or when you are stuck; then say briefly
   what you did and what is left.

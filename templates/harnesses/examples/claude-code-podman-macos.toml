@@ -14,6 +14,14 @@ argv = [
   "--model", "{model}",
   "--output-format", "json",
   "--permission-mode", "acceptEdits",
+  "--settings", "{workspace}/.claude/settings.json",
+  "--disallowedTools",
+  "Bash(ledger:*)", "Bash(issues:*)", "Bash(atelier:*)", "Bash(gates run:*)",
+  "Bash(git-bug:*)", "Bash(git bug:*)", "Bash(git push:*)", "Bash(git commit:*)",
+  "Bash(jj git:*)", "Bash(jj bookmark:*)", "Bash(jj workspace:*)",
+  # The whole PowerShell tool (Windows): its prefix rules don't match.
+  "PowerShell",
+  # An option after the list ends it (--disallowedTools takes many values).
   "--no-session-persistence",
 ]
 stdin = "{prompt_file}"

@@ -163,6 +163,14 @@ Rules:
 - The profile's hash (`sha256:` over its file paths and contents) is stored
   in `project.toml`, so `doctor` can tell when a profile changed.
 
+Every built-in stack has `files/.claude/settings.json`: the commands an
+agent job may run (the stack's build, test and lint commands, read-only
+jj and git, `gates show`/`check`, `gitleaks dir`), as Claude Code
+`Bash(…)` permission rules. The built-in harness profiles pass it with `--settings`
+and fail without it, so a user stack that replaces a built-in one needs its
+own (`harness-spec.md`, "Permissions"; [0041]). Every built-in review
+policy lists `.claude/**` in `always_human`.
+
 Rust is the exception to "pinned in `mise.toml`": its toolchain is pinned by
 `files/rust-toolchain.toml`, which rustup reads. mise's `rust` backend can't
 express "use rustup's toolchain" (`docs/atelier-spike.md` §3).

@@ -1,6 +1,10 @@
-# Claude Code, headless (docs/harness-spec.md, docs/jobs-spike.md §3).
-# Edits files without asking (acceptEdits); shell commands need
-# --allowedTools in a project or user profile of your own.
+# Claude Code, headless (docs/harness-spec.md, docs/jobs-spike.md §3, §6).
+# Edits files without asking (acceptEdits). Shell commands: only those the
+# project's `.claude/settings.json` allows (every stack writes one), passed
+# with --settings because Claude Code ignores a project's own permissions in
+# a directory it hasn't trusted, and a job workspace is always new. The
+# --disallowedTools list keeps the worker off what atelier does itself; it
+# wins over any allow, the user's included.
 name = "claude-code-default"
 agent = "claude-code"
 version_cmd = ["claude", "--version"]
@@ -9,6 +13,14 @@ argv = [
   "--model", "{model}",
   "--output-format", "json",
   "--permission-mode", "acceptEdits",
+  "--settings", "{workspace}/.claude/settings.json",
+  "--disallowedTools",
+  "Bash(ledger:*)", "Bash(issues:*)", "Bash(atelier:*)", "Bash(gates run:*)",
+  "Bash(git-bug:*)", "Bash(git bug:*)", "Bash(git push:*)", "Bash(git commit:*)",
+  "Bash(jj git:*)", "Bash(jj bookmark:*)", "Bash(jj workspace:*)",
+  # The whole PowerShell tool (Windows): its prefix rules don't match.
+  "PowerShell",
+  # An option after the list ends it (--disallowedTools takes many values).
   "--no-session-persistence",
 ]
 # The prompt file is outside the workspace, where `@file` can't read it.

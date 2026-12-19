@@ -88,6 +88,37 @@ Example profiles, commented and not loaded, are in
 host with a WSL worker, macOS podman. Copy one to `.atelier/harnesses/` or
 the user directory and adjust the paths marked `CHANGE`.
 
+## Permissions
+
+A worker that can only edit files can't build or test what it wrote. The
+built-in Claude Code profiles let it run a fixed set of commands [0041]:
+
+- **Allowed**: the project's `.claude/settings.json` (`permissions.allow`),
+  which every built-in stack writes (`atelier-spec.md` §2). The profile
+  passes it as `--settings {workspace}/.claude/settings.json`: Claude Code
+  ignores a project's own permissions in a directory nobody has trusted
+  interactively, and a job workspace is always new (`jobs-spike.md` §6).
+  It still prints `Ignoring N permissions.allow entries …` to `out.log`;
+  that line is expected. Without the file, the agent fails at start
+  (`Settings file not found`).
+- **Refused**: `--disallowedTools` in the profile lists what atelier does
+  itself (`ledger`, `issues`, `atelier`, `gates run`, git-bug, `git push`,
+  `git commit`, `jj git`, `jj bookmark`, `jj workspace`), and the whole
+  `PowerShell` tool, so the worker uses `Bash` on Windows too: Claude Code's
+  `PowerShell(…)` rules only match a command exactly (`jobs-spike.md` §6).
+  A deny wins over every allow, the user's own settings included. The list
+  is variadic, so an option must follow it in `argv`.
+- Anything else is refused: headless Claude Code has nobody to ask. Claude
+  Code also refuses edits to `.claude/settings.json` itself, even with
+  `acceptEdits`.
+
+The workspace starts at the base (or, for a revision, the revised
+candidate), so the list is the one a human last approved: `.claude/**` is
+`always_human` in every built-in review policy.
+
+This steers the agent; it isolates nothing. `cargo test` runs code the
+agent wrote, as you. Isolation is `sandbox.wrap`.
+
 ## Placeholders
 
 `{prompt_file}` (absolute path of the job's `prompt.md`), `{workspace}`

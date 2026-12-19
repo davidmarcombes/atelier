@@ -33,4 +33,20 @@ candidate trees they produce go into the ledger; planning lives in issues
 6. Put scratch files outside the repo: jj snapshots every file in the working
    copy.
 
+## In an atelier job
+
+If your prompt says you are working on an issue in a fresh workspace, you
+are in a job (`atelier run`), and the prompt's rules win over the ones
+above: edit files only; don't commit, describe or touch bookmarks, and
+don't run `ledger`, `issues`, `atelier` or `gates run`. atelier records
+your work and runs the gates when you stop.
+
+- Run the gate commands (`agents/gates.md`) yourself before you stop, and
+  fix what fails. Run them plainly (`cargo test`, not `mise exec --
+  cargo test`): your environment already has the project's tools.
+- Only the project's build, test, lint and read-only commands are allowed
+  (for Claude Code, the list is `.claude/settings.json`); anything else is
+  refused. If you need another one, say so when you stop: don't work
+  around a refusal.
+
 Setup record: `.atelier/project.toml` and `.atelier/init.log`.

@@ -62,7 +62,7 @@ It created the requested file in 8 s for $0.024 (Haiku).
   (exit 0, nothing done). The prompt file lives in `.git/atelier/runtime/…`,
   outside every workspace, so the prompt goes on **stdin**.
 - Without `--permission-mode acceptEdits` a headless run can't edit. Shell
-  commands need `--allowedTools`; that is profile data.
+  commands need an allow rule; see §6.
 - **Inherited session variables**: run from inside a Claude Code session the
   child inherits `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`,
   `CLAUDE_CODE_MESSAGING_TOKEN`, … The spike removed every `CLAUDE*` variable
@@ -122,3 +122,35 @@ It created the requested file in 8 s for $0.024 (Haiku).
    (unix only). Liveness through the job lock file.
 4. Usage parser `claude-code-json`: last result line; tokens left out when
    `is_error` and all counts are zero.
+
+## 6. Agent permissions (2026-12-20)
+
+Claude Code 2.1.285, Windows 10, Haiku, a scratch `cargo init` project,
+`-p --permission-mode acceptEdits`, prompt on stdin, every `CLAUDE*`
+variable removed. The prompt asked for `cargo fmt`, `cargo test`, `curl`,
+`git push`, `jj bookmark list`, an edit to `.claude/settings.json` and an
+edit to `src/main.rs`.
+
+| Setup | Result |
+|-------|--------|
+| Project `.claude/settings.json` allowing `Bash(cargo test:*)` | **Ignored**: `Ignoring 2 permissions.allow entries from .claude/settings.json: this workspace has not been trusted.` (stderr). Trust is per directory in `~/.claude.json`; a job workspace is always new. |
+| Same rules in a file given with `--settings <file>` (inside or outside the workspace) | Applied: `cargo test` and `cargo fmt` ran. The "Ignoring …" line is still printed for the project file. |
+| `--settings <missing file>` | Exit 1: `Error: Settings file not found: …`. |
+| Command not allowed (`curl`) | Refused (`permission_denials` in the result); the run goes on. |
+| `--disallowedTools "Bash(git push:*)" … --no-session-persistence` | Refused, as listed. The option is variadic; the next option ends the list. |
+| Edit `.claude/settings.json` | Refused even with `acceptEdits` (`Write` in `permission_denials`). |
+| Edit `src/main.rs` | Done. |
+
+- On Windows the agent has a `PowerShell` tool beside `Bash` and often tries
+  it first. **`PowerShell(…)` rules only match exactly**: with
+  `PowerShell(cargo fmt:*)`, `PowerShell(cargo test *)`,
+  `PowerShell(cargo check --quiet)` and `PowerShell(cargo build)` allowed,
+  `cargo fmt`, `cargo check --quiet` and `cargo build` ran, but
+  `cargo fmt --check`, `cargo test` and `cargo test --quiet` were refused,
+  each with `The command line is too long.` instead of a permission
+  message. So profiles refuse the whole `PowerShell` tool
+  (`--disallowedTools PowerShell`) and the worker uses `Bash`, whose
+  prefix rules work.
+- End to end (`atelier run` on a scratch rust project, Haiku, a FizzBuzz
+  issue): the agent ran the gate commands itself and the job ended
+  `gates-passed`.

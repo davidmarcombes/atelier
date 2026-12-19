@@ -980,6 +980,7 @@ mod tests {
             order,
             [
                 "mise.toml",
+                ".claude/settings.json",
                 "rust-toolchain.toml",
                 "mise trust",
                 "mise install",

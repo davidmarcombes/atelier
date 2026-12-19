@@ -114,6 +114,9 @@ pub struct Query {
     pub until: Option<OffsetDateTime>,
     /// Checks that must pass for "gates passed".
     pub require: Vec<String>,
+    /// Skip records that carry any of these meta keys (e.g. `rebased_from`:
+    /// a tree that isn't a new attempt). The ledger doesn't interpret them.
+    pub without: Vec<String>,
     #[serde(skip)]
     pub by: Vec<String>,
     #[serde(skip)]
@@ -255,8 +258,9 @@ pub struct Report {
     pub buckets: Vec<Bucket>,
 }
 
-fn selected(q: &Query, group: Option<&String>, at: OffsetDateTime) -> bool {
-    q.group.as_ref().is_none_or(|g| group == Some(g))
+fn selected(q: &Query, group: Option<&String>, meta: &Meta, at: OffsetDateTime) -> bool {
+    q.without.iter().all(|k| !meta.contains_key(k))
+        && q.group.as_ref().is_none_or(|g| group == Some(g))
         && q.group_prefix
             .as_ref()
             .is_none_or(|p| group.is_some_and(|g| g.starts_with(p.as_str())))
@@ -264,8 +268,8 @@ fn selected(q: &Query, group: Option<&String>, at: OffsetDateTime) -> bool {
         && q.until.is_none_or(|u| at < u)
 }
 
-/// Every attempt matching the query's filters (group, prefix, dates), in
-/// event order.
+/// Every attempt matching the query's filters (group, prefix, dates,
+/// `without`), in event order.
 pub fn attempts(events: &[Event], q: &Query) -> Vec<Attempt> {
     let candidates = state::candidates(events);
     let mut checks: BTreeMap<&Oid, BTreeMap<String, Verdict>> = BTreeMap::new();
@@ -286,7 +290,7 @@ pub fn attempts(events: &[Event], q: &Query) -> Vec<Attempt> {
     events
         .iter()
         .filter_map(|e| match &e.op {
-            Op::Record(r) if selected(q, r.group.as_ref(), e.at) => Some((e, r)),
+            Op::Record(r) if selected(q, r.group.as_ref(), &r.meta, e.at) => Some((e, r)),
             _ => None,
         })
         .map(|(e, r)| {
@@ -552,6 +556,21 @@ mod tests {
             ..Query::default()
         };
         assert!(compute(&sample(), &none).buckets.is_empty());
+    }
+
+    #[test]
+    fn without_skips_records_carrying_a_key() {
+        let mut events = sample();
+        events.push(record(T1, "bug:1", &[("rebased_from", T2)]));
+        let all = compute(&events, &Query::default());
+        assert_eq!(all.buckets[0].candidates, 4);
+        let q = Query {
+            without: vec!["rebased_from".into(), "absent".into()],
+            ..Query::default()
+        };
+        let r = compute(&events, &q);
+        assert_eq!(r.buckets[0].candidates, 3);
+        assert_eq!(r.buckets[0].promoted, 1);
     }
 
     #[test]

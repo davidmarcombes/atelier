@@ -449,6 +449,28 @@ proptest! {
         }
     }
 
+    /// `without` removes exactly the records carrying the key, and nothing
+    /// else changes for the ones that stay.
+    #[test]
+    fn stats_without_removes_only_tagged_records(
+        steps in prop::collection::vec(step(), 0..24),
+        salt in prop::collection::vec(any::<u8>(), 1..32),
+    ) {
+        let events = enrich(build(&steps), &salt);
+        let untagged = events
+            .iter()
+            .filter(|e| matches!(&e.op, Op::Record(r) if !r.meta.contains_key("k")))
+            .count();
+        let mut q = stats_query(&[]);
+        q.without = vec!["k".into()];
+        let r = ledger::stats::compute(&events, &q);
+        prop_assert_eq!(r.buckets.iter().map(|b| b.candidates).sum::<usize>(), untagged);
+        let kept = ledger::stats::attempts(&events, &q);
+        let all = ledger::stats::attempts(&events, &stats_query(&[]));
+        let ids: Vec<_> = all.iter().filter(|a| !a.meta.contains_key("k")).map(|a| a.id).collect();
+        prop_assert_eq!(kept.iter().map(|a| a.id).collect::<Vec<_>>(), ids);
+    }
+
     /// Like derived state, stats don't depend on how machines' files are
     /// interleaved.
     #[test]

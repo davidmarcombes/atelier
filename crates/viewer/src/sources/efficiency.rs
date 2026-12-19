@@ -169,12 +169,19 @@ fn gates_cell(a: &Attempt) -> Html {
 
 // ------------------------------------------------------------------ group table
 
+/// Records carrying these keys aren't attempts (a rebase made by
+/// `atelier land`, `review-spec.md` §6.1), so they're never counted.
+fn not_attempts() -> Vec<String> {
+    vec!["rebased_from".to_owned()]
+}
+
 /// One row per recorded attempt in `group`: harness, model, gates,
 /// decision, tokens, turns, cost, duration.
 pub fn comparison_table(events: &[Event], group: &str, require: &[String]) -> Html {
     let q = Query {
         group: Some(group.to_owned()),
         require: require.to_vec(),
+        without: not_attempts(),
         ..Query::default()
     };
     let attempts = stats::attempts(events, &q);
@@ -276,6 +283,7 @@ impl Params {
             since: date(&self.from, false)?,
             until: date(&self.to, true)?,
             require: require.to_vec(),
+            without: not_attempts(),
             by: self.by.clone(),
             aggregates: vec![
                 agg(Func::Median, TOTAL_TOKENS),
@@ -384,6 +392,7 @@ pub fn page_body(events: &[Event], params: &Params, require: &[String]) -> Html 
 pub fn median_promoted_cost(events: &[Event], now: OffsetDateTime) -> (Option<f64>, usize, usize) {
     let q = Query {
         since: Some(now - Duration::days(DEFAULT_DAYS)),
+        without: not_attempts(),
         ..Query::default()
     };
     let promoted: Vec<Attempt> = stats::attempts(events, &q)

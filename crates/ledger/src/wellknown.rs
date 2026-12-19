@@ -20,6 +20,8 @@ pub enum Kind {
     Harness,
     /// A full hex commit id (40 or 64 characters).
     CommitId,
+    /// A full hex tree id (40 or 64 characters): another candidate.
+    TreeId,
     /// An integer ≥ 0 (digits only).
     Count,
     /// A decimal ≥ 0 (`12`, `0.84`).
@@ -92,6 +94,16 @@ pub const KEYS: &[Key] = &[
         name: "policy",
         kind: Kind::Blob,
         meaning: "the gate policy used",
+    },
+    Key {
+        name: "rebased_from",
+        kind: Kind::TreeId,
+        meaning: "the candidate this tree is a rebase of: not a new attempt",
+    },
+    Key {
+        name: "revises",
+        kind: Kind::TreeId,
+        meaning: "the candidate this one revises after a human asked for changes",
     },
 ];
 
@@ -284,6 +296,10 @@ fn check(key: &Key, meta: &Meta) -> Option<ParseError> {
             |s| s.parse::<Oid>().is_ok(),
             "a full hex commit id (40 or 64 characters)",
         ),
+        Kind::TreeId => text_ok(
+            |s| s.parse::<Oid>().is_ok(),
+            "a full hex tree id (40 or 64 characters)",
+        ),
         Kind::Count => count(meta, name)?.err(),
         Kind::Decimal => decimal(meta, name)?.err(),
         Kind::Blob => blob(meta, name)?.err(),
@@ -397,11 +413,17 @@ mod tests {
             ("tokens_in", "41200"),
             ("tokens_out", "6100"),
             ("cost_usd", "0.84"),
+            ("rebased_from", COMMIT),
             ("anything", "else"),
         ]);
         assert!(validate(&good).is_empty(), "{:?}", validate(&good));
 
-        let bad = meta(&[("harness", "claude"), ("turns", "-3"), ("prompt", "inline")]);
+        let bad = meta(&[
+            ("harness", "claude"),
+            ("turns", "-3"),
+            ("prompt", "inline"),
+            ("revises", "abc"),
+        ]);
         let classes: Vec<(String, &str)> = validate(&bad)
             .into_iter()
             .map(|w| (w.key, w.class))
@@ -412,6 +434,7 @@ mod tests {
                 ("harness".to_owned(), "malformed"),
                 ("turns".to_owned(), "malformed"),
                 ("prompt".to_owned(), "not-a-blob"),
+                ("revises".to_owned(), "malformed"),
                 ("base".to_owned(), "missing-base"),
             ]
         );

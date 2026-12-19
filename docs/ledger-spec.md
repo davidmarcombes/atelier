@@ -147,11 +147,15 @@ cost) record once the run is over.
 | `duration_s` | decimal | wall-clock seconds to produce the candidate |
 | `prompt` | blob (`@path`) | the task prompt |
 | `policy` | blob | the gate policy used |
+| `rebased_from` | tree id (hex) | the candidate this tree is a rebase of; not a new attempt (`review-spec.md`) |
+| `revises` | tree id (hex) | the candidate this one revises after a human asked for changes |
 
 `attest` events written by `gates` carry their own keys (`policy_name`,
 `definition`, `gate_outcome`, `duration_s`, `exit_code`, `base`, `policy`,
 `log`; `gates-spec.md`, "Attestations"); the ledger stores them like any
-other meta.
+other meta. Likewise the `promote` and `delete` events written by
+`atelier` carry `decided_by`, `review_mode`, `rule_verdict`,
+`rule_reasons`, `review_policy` and `reason` (`review-spec.md` §6).
 
 `record` warns when a well-known key is malformed (`malformed`), is a blob
 where text is expected (`is-a-blob`) or the reverse (`not-a-blob`), and when
@@ -312,7 +316,7 @@ or `k=@@text` (a literal value starting with `@`).
 | `why` | `COMMIT` (promote events with this commit, else candidates with its tree) | — |
 | `status` | `[--group G]` (pending count, last sync, conflicts, counts per state) | — |
 | `sync` | `[--remote R] [--offline]` | ledger commit, refs |
-| `stats` | `[--group G \| --group-prefix P] [--since T] [--until T] [--by KEY ..] [--require CHECK ..] [--sum\|--mean\|--median\|--p90 EXPR ..]` [0034] | — |
+| `stats` | `[--group G \| --group-prefix P] [--since T] [--until T] [--by KEY ..] [--require CHECK ..] [--without KEY ..] [--sum\|--mean\|--median\|--p90 EXPR ..]` [0034, 0040] | — |
 | `gc` | `[--dry-run]` (drop local `refs/ledger/c/<tree>` for `deleted` candidates; conflicted ones are left alone; the next `sync` deletes them remotely) | refs |
 
 The read commands work from the cache, which is refreshed on open, plus
@@ -325,6 +329,9 @@ the decision (§4), so a tree recorded twice counts twice with the same
 outcome. Filters: `--group`, `--group-prefix`, `--since` (inclusive) and
 `--until` (exclusive) on the record's `at`; dates are `YYYY-MM-DD` (UTC;
 `--until` a date means up to the end of that day) or RFC 3339.
+`--without KEY` (repeatable) skips records that carry that meta key, e.g.
+`--without rebased_from` to count attempts once [0040]; the ledger doesn't
+interpret the key.
 
 - `--by KEY` (repeatable) buckets attempts by text meta values, or by the
   pseudo keys `@group`, `@machine`, `@month` (`YYYY-MM`). An attempt without
@@ -360,7 +367,7 @@ Fields appear in declaration order. Events keep their canonical §3 form; in
 | `status` | `{"machine", "group", "pending", "last_sync": {"at", "remote"}|null, "ledger", "remotes", "candidates": {state: n}, "pins", "conflicts"}` |
 | `sync` | `{"machine", "remote", "folded", "before", "after", "merge", "pushed", "pins_fetched", "pins_pushed", "pins_deleted_remotely", "conflicts"}` |
 | `gc` | `{"dry_run", "dropped": [tree..]}` |
-| `stats` | `{"filter": {"group", "group_prefix", "since", "until", "require"}, "by", "aggregates": [{"fn", "expr"}..], "buckets": [{"key": {k: v\|null}, "candidates", "with_gates", "gates_passed", "promoted", "deleted", "conflict", "values": [{"fn", "expr", "value", "n", "missing", "invalid"}..]}..]}` |
+| `stats` | `{"filter": {"group", "group_prefix", "since", "until", "require", "without"}, "by", "aggregates": [{"fn", "expr"}..], "buckets": [{"key": {k: v\|null}, "candidates", "with_gates", "gates_passed", "promoted", "deleted", "conflict", "values": [{"fn", "expr", "value", "n", "missing", "invalid"}..]}..]}` |
 | any, on error | `{"error": {"kind", "message"}}` |
 
 Error kinds are kebab-case and stable: `not-a-repo`, `not-initialized`,

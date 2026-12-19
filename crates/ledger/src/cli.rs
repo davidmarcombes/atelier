@@ -81,7 +81,7 @@ pub enum Command {
     Gc(GcArgs),
     /// Counts and aggregates over candidates, bucketed by meta keys.
     #[command(
-        after_help = "Examples:\n  ledger stats --by harness --by model --median tokens_in+tokens_out --median cost_usd\n  ledger stats --group-prefix bug: --since 2026-12-01 --by @month --sum cost_usd\n  ledger stats --by harness --require cargo-test --p90 duration_s"
+        after_help = "Examples:\n  ledger stats --by harness --by model --median tokens_in+tokens_out --median cost_usd\n  ledger stats --group-prefix bug: --since 2026-12-01 --by @month --sum cost_usd\n  ledger stats --by harness --require cargo-test --without rebased_from --p90 duration_s"
     )]
     Stats(StatsArgs),
 }
@@ -269,6 +269,9 @@ pub struct StatsArgs {
     /// A check that must pass for "gates passed". Repeatable.
     #[arg(long, value_name = "CHECK")]
     pub require: Vec<String>,
+    /// Skip records that have this meta key (e.g. `rebased_from`). Repeatable.
+    #[arg(long, value_name = "KEY")]
+    pub without: Vec<String>,
     /// Sum of a key or of `key+key…`. Repeatable.
     #[arg(long, value_name = "EXPR")]
     pub sum: Vec<Expr>,
@@ -313,6 +316,7 @@ impl StatsArgs {
                 .map(|s| stats::parse_time(s, true))
                 .transpose()?,
             require: self.require.clone(),
+            without: self.without.clone(),
             by: self.by.clone(),
             aggregates,
         })

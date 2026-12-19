@@ -96,7 +96,9 @@ shows how many candidates had it, e.g. `(12/30)`, and its tooltip says
 "cost known for 12/30 (1 not a number)". "Gates passed" also requires every
 required gate of the `default` policy in `.atelier/gates.toml`. The home
 ledger tile adds the median `cost_usd` of promoted candidates among those
-recorded in the last 30 days, with how many had a cost.
+recorded in the last 30 days, with how many had a cost. Everywhere,
+records tagged `rebased_from` (a rebase made when landing, not an attempt;
+`review-spec.md` §6.1) are left out.
 
 **Diff base.** A candidate's diff is against the tip of the branch `main`, or
 `master` if there is no `main` (`ledger::query::main_base`). Diffs are unified,

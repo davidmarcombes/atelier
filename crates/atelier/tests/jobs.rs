@@ -338,7 +338,9 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     let r = &doc["result"];
     assert_eq!(code, 0, "{doc:#}");
     assert_eq!(r["outcome"], "gates-passed");
-    assert_eq!(r["stage"], "gating");
+    assert_eq!(r["stage"], "review");
+    assert_eq!(r["review"]["mode"], "human", "no review.toml: human");
+    assert_eq!(r["review"]["landed"], false);
     assert_eq!(r["harness"], "fake-agent@1.2.3/fake");
     assert_eq!(r["model"], "fake-model-1", "the model the agent reported");
     assert_eq!(r["usage"]["tokens_in"], 120);
@@ -363,6 +365,14 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     let ws = env.repo.join(ws_stored);
     assert!(!ws.exists(), "workspace removed");
     assert!(!env.doing(), "issues stop ran");
+    let issue = env.issue_json();
+    assert_eq!(
+        issue["review"]
+            .as_bool()
+            .or_else(|| issue["issue"]["review"].as_bool()),
+        Some(true),
+        "the issue waits for review: {issue:#}"
+    );
 
     // The prompt went to the agent on stdin; the ledger has everything.
     let prompt = std::fs::read_to_string(env.job_file(id, "prompt.md")).unwrap();
@@ -412,7 +422,7 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     assert_eq!(
         stages,
         [
-            "prepare", "prompt", "agent", "snapshot", "record", "gating", "finish"
+            "prepare", "prompt", "agent", "snapshot", "record", "gating", "review", "finish"
         ]
     );
     let events = std::fs::read_to_string(env.runtime().join("events.jsonl")).unwrap();
@@ -441,7 +451,7 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     assert_eq!(r.code, 0);
     assert!(
         r.stdout
-            .starts_with(&format!("{id}\tgates-passed\tgating\t")),
+            .starts_with(&format!("{id}\tgates-passed\treview\t")),
         "{}",
         r.stdout
     );
@@ -463,10 +473,6 @@ fn gate_failures_no_change_and_agent_failures() {
     );
     assert_eq!(doc["result"]["gates"]["failed"][0], "test");
     assert_eq!(doc["result"]["workspace"]["kept"], false);
-
-    let (code, doc) = env.run(&[], &[("FAKE_GATES_MODE", "optional-fail")]);
-    assert_eq!(code, 0, "an optional gate doesn't fail the job: {doc:#}");
-    assert_eq!(doc["result"]["gates"]["failed"][0], "lint");
 
     let (code, doc) = env.run(&[], &[("FAKE_AGENT_MODE", "nochange")]);
     assert_eq!(
@@ -520,6 +526,15 @@ fn gate_failures_no_change_and_agent_failures() {
             .contains("`gates` is not installed"),
         "{doc:#}"
     );
+
+    let (code, doc) = env.run(&[], &[("FAKE_GATES_MODE", "optional-fail")]);
+    assert_eq!(code, 0, "an optional gate doesn't fail the job: {doc:#}");
+    assert_eq!(doc["result"]["gates"]["failed"][0], "lint");
+
+    // Its issue now waits for a decision: no other job on it.
+    let r = env.atelier(&["--json", "run", &env.issue, "--harness", "fake"], &[]);
+    assert_eq!(r.code, 11, "{}", r.stdout);
+    assert_eq!(r.json()["error"]["kind"], "issue-busy");
 
     // Only the jobs that produced a change recorded a candidate.
     let log = env.ledger_json(&["log", "--group", &format!("bug:{}", env.issue)]);
@@ -989,20 +1004,10 @@ fn review_policies(env: &Env, mode: &str) {
 
 /// `atelier run` with the real gates; returns the candidate tree.
 fn gated_job(env: &Env, vars: &[(&str, &str)]) -> String {
-    let (gates, _) = real_gates();
-    let jj = program("jj");
-    let mut all = vec![
-        ("ATELIER_GATES", gates.to_str().unwrap()),
-        ("GATES_JJ", jj.as_str()),
-    ];
-    all.extend_from_slice(vars);
-    let (code, doc) = env.run(&[], &all);
-    assert_eq!(code, 0, "{doc:#}");
-    assert_eq!(doc["result"]["outcome"], "gates-passed", "{doc:#}");
-    doc["result"]["candidate"]["tree"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    let (code, r) = gated_run(env, vars);
+    assert_eq!(code, 0, "{r:#}");
+    assert_eq!(r["outcome"], "gates-passed", "{r:#}");
+    r["candidate"]["tree"].as_str().unwrap().to_owned()
 }
 
 /// `atelier <args>` with the real `gates` (land re-gates rebases).
@@ -1334,4 +1339,84 @@ fn reject_and_revise_send_the_reason_to_the_issue() {
             .unwrap()["meta"]["review_action"],
         "revise"
     );
+}
+
+/// `atelier run` with the real gates and `vars`: `(exit code, result)`.
+fn gated_run(env: &Env, vars: &[(&str, &str)]) -> (i32, Value) {
+    let (gates, _) = real_gates();
+    let jj = program("jj");
+    let mut all = vec![
+        ("ATELIER_GATES", gates.to_str().unwrap()),
+        ("GATES_JJ", jj.as_str()),
+    ];
+    all.extend_from_slice(vars);
+    let (code, doc) = env.run(&[], &all);
+    (code, doc["result"].clone())
+}
+
+/// In `auto` mode the job's review stage lands a change the rule accepts:
+/// outcome `landed`, `main` moved, the rule recorded as the decider.
+#[test]
+fn auto_mode_lands_what_the_rule_accepts() {
+    let Some(env) = setup("review-auto", 60) else {
+        return;
+    };
+    review_policies(&env, "auto");
+    let (code, r) = gated_run(&env, &[]);
+    assert_eq!((code, r["outcome"].as_str()), (0, Some("landed")), "{r:#}");
+    assert_eq!(r["stage"], "review");
+    assert_eq!(r["review"]["mode"], "auto");
+    assert_eq!(r["review"]["verdict"], "auto");
+    assert_eq!(r["review"]["landed"], true);
+    assert_eq!(r["review"]["commit"], env.commit("main").as_str());
+    let tree = r["candidate"]["tree"].as_str().unwrap();
+    let promote = env
+        .events(tree)
+        .into_iter()
+        .find(|e| e["op"] == "promote")
+        .expect("a promote event");
+    assert_eq!(promote["meta"]["decided_by"], "rule");
+    assert_eq!(promote["meta"]["review_mode"], "auto");
+    assert_eq!(env.issue_json()["issue"]["status"], "closed");
+}
+
+/// In `auto` mode a change to a path the policy keeps for humans waits:
+/// outcome `gates-passed`, the issue in review, `main` untouched, and no
+/// other job may start on the issue until a human decides.
+#[test]
+fn auto_mode_leaves_reserved_paths_to_a_human() {
+    let Some(env) = setup("review-auto-human", 60) else {
+        return;
+    };
+    review_policies(&env, "auto");
+    let main = env.commit("main");
+    let (code, r) = gated_run(&env, &[("FAKE_AGENT_FILE", ".atelier/notes.txt")]);
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (0, Some("gates-passed")),
+        "{r:#}"
+    );
+    assert_eq!(r["review"]["verdict"], "human");
+    assert_eq!(r["review"]["landed"], false);
+    assert!(
+        r["review"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "always-human:.atelier/notes.txt"),
+        "{r:#}"
+    );
+    assert_eq!(env.commit("main"), main);
+    assert_eq!(env.issue_json()["issue"]["review"], true);
+
+    let again = env.atelier(&["--json", "run", &env.issue, "--harness", "fake"], &[]);
+    assert_eq!(again.code, 11, "{}", again.stdout);
+    assert_eq!(again.json()["error"]["kind"], "issue-busy");
+    // A human rejects it: the issue is ready again, and a job may run.
+    let tree = r["candidate"]["tree"].as_str().unwrap();
+    let rej = env.atelier(&["--json", "reject", tree, "--reason", "not there"], &[]);
+    assert_eq!(rej.code, 0, "{}\n{}", rej.stdout, rej.stderr);
+    assert_eq!(env.issue_json()["issue"]["review"], false);
+    let (code, r) = gated_run(&env, &[]);
+    assert_eq!((code, r["outcome"].as_str()), (0, Some("landed")), "{r:#}");
 }

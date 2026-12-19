@@ -1,5 +1,5 @@
 //! The stages of a job (docs/atelier-spec.md, "run"): prepare, prompt,
-//! agent, snapshot, record, gating, finish. Each is recorded in `job.json`
+//! agent, snapshot, record, gating, review, finish. Each is recorded in `job.json`
 //! and as an event; the first failure stops the job, and `finish` always
 //! runs. The agent only edits files: snapshotting, gating and recording are
 //! done here, by deterministic code (ADR 0036).
@@ -13,8 +13,8 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::spec::{
-    Candidate, EventKind, GatesSummary, IssueInfo, Job, JobResult, JobSpec, Outcome, Stage,
-    StageRecord, Status, WorkspaceInfo,
+    Candidate, EventKind, GatesSummary, IssueInfo, Job, JobResult, JobSpec, Outcome, ReviewSummary,
+    Stage, StageRecord, Status, WorkspaceInfo,
 };
 use super::store::Runtime;
 use crate::exec::{self, Ended, Runner, Spawn};
@@ -65,6 +65,7 @@ pub struct Found {
     pub duration_s: Option<f64>,
     pub candidate: Option<Candidate>,
     pub gates: Option<GatesSummary>,
+    pub review: Option<ReviewSummary>,
     pub warnings: Vec<String>,
 }
 
@@ -183,7 +184,7 @@ pub fn execute(ctx: &Ctx<'_>, job: &mut Job) -> JobResult {
             Stage::Snapshot => snapshot(ctx, job, &mut found),
             Stage::Record => record(ctx, job, &mut found),
             Stage::Gating => gating(ctx, job, &mut found),
-            Stage::Finish => Ok(None),
+            Stage::Review | Stage::Finish => Ok(None),
         };
         match r {
             Ok(None) => end(ctx.rt, job, &mut found, true, None),
@@ -204,14 +205,25 @@ pub fn execute(ctx: &Ctx<'_>, job: &mut Job) -> JobResult {
             }
         }
     }
-    let (stage, stop) = stopped;
-    let (outcome, reason) = match stop {
+    let (mut stage, stop) = stopped;
+    let (mut outcome, reason) = match stop {
         Stop::Failed(m) => (Outcome::Failed, Some(m)),
         Stop::Cancelled => (Outcome::Cancelled, Some("cancelled".to_owned())),
         Stop::NoChange => (Outcome::NoChange, None),
         Stop::Gates(true) => (Outcome::GatesPassed, None),
         Stop::Gates(false) => (Outcome::GatesFailed, None),
     };
+    // Past gating the candidate stands; the review stage can't fail the job.
+    if outcome == Outcome::GatesPassed {
+        stage = Stage::Review;
+        (ctx.progress)("stage", stage.as_str());
+        begin(ctx.rt, job, &mut found, stage);
+        review(ctx, job, &mut found);
+        if found.review.as_ref().is_some_and(|r| r.landed) {
+            outcome = Outcome::Landed;
+        }
+        end(ctx.rt, job, &mut found, true, None);
+    }
     (ctx.progress)("stage", Stage::Finish.as_str());
     finish(ctx.rt, job, &mut found, stage, outcome, reason)
 }
@@ -647,8 +659,81 @@ fn gating(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
     Ok(Some(Stop::Gates(report.passed)))
 }
 
+/// The review stage (docs/review-spec.md §4, §4.2): the issue waits for a
+/// decision (`state:review`), the verdict goes to `result.json`, and in
+/// `auto` mode with an `auto` verdict the rule lands the candidate.
+/// Problems are warnings: the candidate passed its gates either way.
+fn review(ctx: &Ctx<'_>, job: &Job, found: &mut Found) {
+    use crate::review::{decide, describe, find, queue::Review};
+    let root = &ctx.rt.root;
+    let Some(c) = found.candidate.clone() else {
+        return;
+    };
+    if let Some(issue) = &job.issue {
+        let api = doctor::issues_api(root);
+        let r = api
+            .load()
+            .and_then(|g| api.set_state(&g, &issue.id, Some(issues::model::State::Review)));
+        match r {
+            // `finish` must not clear the label again.
+            Ok(_) => found.issue_started = false,
+            Err(e) => found
+                .warnings
+                .push(format!("issues review {}: {e}", issue.short)),
+        }
+    }
+    let item = Review::open(root).and_then(|r| {
+        let tree = find(&r, &c.tree)?;
+        describe(&r, root, &tree)
+    });
+    let item = match item {
+        Ok(i) => i,
+        Err(e) => {
+            found.warnings.push(format!("review: {e}"));
+            return;
+        }
+    };
+    if let Some(p) = &item.policy_problem {
+        found.warnings.push(format!("review policy: {p}"));
+    }
+    let mut summary = ReviewSummary {
+        mode: item.mode.as_str().to_owned(),
+        verdict: item.rule.as_ref().map(|j| j.verdict.as_str().to_owned()),
+        reasons: item.rule.as_ref().map_or_default(|j| j.reasons.clone()),
+        landed: false,
+        commit: None,
+        not_landed: None,
+    };
+    if decide::rule_may_land(&item) {
+        (ctx.progress)("stage", "review: the rule lands it");
+        match decide::land(root, &c.tree, decide::DecidedBy::Rule, None) {
+            Ok(l) => {
+                summary.landed = true;
+                summary.commit = Some(l.commit);
+                found
+                    .warnings
+                    .extend(l.warnings.into_iter().map(|w| format!("land: {w}")));
+            }
+            Err(e) => summary.not_landed = Some(format!("{}: {e}", e.kind())),
+        }
+    }
+    found.review = Some(summary);
+}
+
 fn summary(outcome: Outcome, stage: Stage, reason: Option<&str>, found: &Found) -> String {
     match outcome {
+        Outcome::Landed => format!(
+            "landed {} as {}",
+            found
+                .candidate
+                .as_ref()
+                .map_or("-", |c| cliout::short(&c.tree)),
+            found
+                .review
+                .as_ref()
+                .and_then(|r| r.commit.as_deref())
+                .map_or("-", cliout::short)
+        ),
         Outcome::GatesPassed => format!(
             "gates passed on {}",
             found
@@ -728,6 +813,7 @@ pub fn finish(
         usage: found.usage.clone(),
         duration_s: found.duration_s,
         gates: found.gates.clone(),
+        review: found.review.clone(),
         workspace: WorkspaceInfo {
             path: job.workspace.clone(),
             kept: ws.exists(),

@@ -104,10 +104,10 @@ An unreadable file is an `io` error.
 | 8    | job outcome `no-change`: the agent changed nothing                      |
 | 9    | job outcome `failed` (agent error or timeout, a stage failed), or a lost job (`wait`) |
 | 10   | job outcome `cancelled`                                                 |
-| 11   | a review decision refused or not landed: `not-eligible`, `decided`, `conflict`, `gates-failed-after-rebase`, `rule-after-rebase` (`docs/review-spec.md` §4.1) |
+| 11   | a review decision refused or not landed: `not-eligible`, `decided`, `conflict`, `gates-failed-after-rebase`, `rule-after-rebase` (`docs/review-spec.md` §4.1); `run` on a busy issue: `issue-busy` |
 | 124  | `wait --timeout` expired                                                |
 
-`run` exits with its job's code; `wait` with the highest code among the jobs
+`run` exits with its job's code (`landed` is 0); `wait` with the highest code among the jobs
 it waited for (0 if all passed gates). `cancel` exits 0 once the job is
 finished.
 
@@ -357,7 +357,15 @@ agent only edits files in its workspace [0036]. Runtime files:
    `gates-passed`; 1: `gates-failed`; anything else, or JSON that doesn't match, is a stage
    failure (`failed`). `gates` is found like every tool (`ATELIER_GATES`, then
    `PATH`); if it isn't installed the job fails with a hint.
-7. **finish**: always runs. Mark the issue back to not-doing (`issues stop`),
+7. **review**: only when gates passed (`docs/review-spec.md` §4, §4.2). The
+   issue goes to `state:review`; the rule's verdict on the candidate goes to
+   `result.json` (`review`). In `auto` mode with verdict `auto` the rule
+   lands it (`atelier land`, decided by `rule`): outcome `landed`, the issue
+   closed. A land that doesn't happen (conflict, gates or rule after the
+   rebase) leaves the candidate waiting, with `review.not_landed`. Nothing in
+   this stage fails the job; problems are warnings.
+8. **finish**: always runs. Mark the issue back to not-doing (`issues stop`)
+   unless the review stage moved it on,
    forget and delete the workspace unless `--keep-workspace` or the job
    `failed` (kept for inspection), write `result.json`.
 
@@ -366,6 +374,9 @@ job still runs `finish`.
 
 ### Commands
 
+- `run` refuses (exit 11, `issue-busy`) an issue that is `state:doing` or
+  `state:review`, or that has an undecided candidate whose gates passed
+  (one candidate per issue, `docs/review-spec.md` §4.2).
 - `run` blocks and prints the result; progress lines (`prepare…`) go to stderr
   in human and compact output. `--detach` prints only the job id and
   leaves a background process (`atelier __job-exec <id>`, internal) to run

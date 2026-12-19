@@ -167,6 +167,7 @@ A decision that is refused, or a land that doesn't happen, exits 11 with
 | `conflict` | the rebase onto the target's tip conflicts (§5.1) |
 | `gates-failed-after-rebase` | the rebased tree's required gates failed |
 | `rule-after-rebase` | a rule decision, and the rule says `human` on the rebased tree |
+| `issue-busy` | (`atelier run`) the issue is `state:doing` or `state:review`, or has a candidate waiting (§4.2) |
 
 ### 4.2 One candidate per issue
 

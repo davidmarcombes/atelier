@@ -113,6 +113,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             message,
         })?;
     let profile_root = h.host_workspace_root(root, &repo);
+    refuse_busy(root, &req.issue)?;
     let rt = Runtime::open(root)?;
     let model = req.model.clone().unwrap_or_else(|| h.default_model.clone());
     let job = rt.create(|id| {
@@ -146,6 +147,56 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         }
     })?;
     Ok((rt, h, job))
+}
+
+/// One candidate per issue (docs/review-spec.md §4.2): refuse an issue that
+/// is `state:doing` or `state:review`, or that has an undecided candidate
+/// whose gates passed. An issue that can't be read is left to `prepare`.
+fn refuse_busy(root: &Path, issue: &str) -> Result<()> {
+    use crate::review::{self, queue::Review};
+    let api = crate::doctor::issues_api(root);
+    let Ok(graph) = api.load() else {
+        return Ok(());
+    };
+    let Ok(i) = graph.resolve(issue) else {
+        return Ok(());
+    };
+    let busy = |message: String| {
+        Err(Error::Review {
+            why: "issue-busy",
+            message,
+        })
+    };
+    if i.doing {
+        return busy(format!(
+            "issue {} is state:doing: a job or a person is on it",
+            i.short()
+        ));
+    }
+    if i.review {
+        return busy(format!(
+            "issue {} is waiting for review: land, reject or revise its candidate first",
+            i.short()
+        ));
+    }
+    let Ok(r) = Review::open(root) else {
+        return Ok(());
+    };
+    let tip = review::target(root).ok().and_then(|t| review::tip(&r, &t));
+    let conflicts = review::conflicts(root, tip.as_deref());
+    let group = format!("{}{}", review::queue::GROUP_PREFIX, i.short());
+    if let Some(w) = r
+        .items(Some(&group), &conflicts)?
+        .iter()
+        .find(|w| w.waiting())
+    {
+        return busy(format!(
+            "issue {} has candidate {} waiting for a decision: land, reject or revise it",
+            i.short(),
+            w.tree.short()
+        ));
+    }
+    Ok(())
 }
 
 /// Run a created job in this process (`run` in the foreground and

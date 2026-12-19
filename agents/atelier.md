@@ -3,7 +3,7 @@
 Spec: `docs/atelier-spec.md`. Gates format: `docs/gates-spec.md`. Jobs:
 `docs/runtime-spec.md`, `docs/harness-spec.md`. Tool behaviour atelier
 relies on: `docs/atelier-spike.md`, `docs/jobs-spike.md`. ADRs 0029–0032,
-0036–0037.
+0036–0037, 0040. Review: `docs/review-spec.md`.
 
 ## Rules
 
@@ -20,6 +20,10 @@ relies on: `docs/atelier-spike.md`, `docs/jobs-spike.md`. ADRs 0029–0032,
   `already-done` when there's nothing to do. `plan::build` is pure: put
   inspection in `plan::inspect`, execution in `plan::execute`.
 - atelier owns version control: a stack's init must not create a repository.
+- **Only a human deletes a candidate** (`docs/review-spec.md`, ADR 0040).
+  The rule may land (auto mode) or mark; `reject`, `revise` and `review
+  prune --yes` are the only code that writes `delete`. Decisions go through
+  `review::decide`, never through ad hoc `ledger promote` calls.
 - No pushing from `init`. `sync` never tracks bookmarks itself.
 - **No agent CLI name in code** outside `templates/harnesses/` and
   `usage.rs` parsers. Job stages never ask the agent to act; they act.

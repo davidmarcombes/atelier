@@ -117,7 +117,7 @@ tree unchanged is `no-change`.
 `base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
 process group; on Windows its tree is the Job Object
 `atelier-<job-id>-child`). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,
-`record`, `gating`, `finish`.
+`record`, `gating`, `review`, `finish`.
 
 ## `result.json` (v1)
 
@@ -129,7 +129,7 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
   "v": 1,
   "job": "20261218-154123-3b24",
   "outcome": "gates-passed",
-  "stage": "gating",
+  "stage": "review",
   "reason": null,
   "issue": "37014a0",
   "candidate": { "tree": "bf2f05b9…", "commit": "70047fcf…", "change_id": "onzspnpy…" },
@@ -140,6 +140,7 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
              "turns": 2, "cost_usd": 0.0236 },
   "duration_s": 61.2,
   "gates": { "passed": true, "exit": 0, "failed": [] },
+  "review": { "mode": "shadow", "verdict": "auto", "reasons": [], "landed": false },
   "workspace": { "path": "/home/me/src/shop-ws/20261218-154123-3b24", "kept": false },
   "summary": "gates passed on bf2f05b9",
   "warnings": [],
@@ -149,7 +150,7 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
 
 | Field | Meaning |
 |-------|---------|
-| `outcome` | `gates-passed`, `gates-failed`, `no-change`, `failed` or `cancelled` |
+| `outcome` | `gates-passed`, `landed` (gates passed and the rule landed it), `gates-failed`, `no-change`, `failed` or `cancelled` |
 | `stage` | the stage the job stopped in |
 | `reason` | why it failed or was cancelled; `null` otherwise |
 | `candidate` | the recorded candidate; `null` if none |
@@ -157,6 +158,7 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
 | `usage` | from the harness's usage parser (`harness-spec.md`, Usage parsers); fields it doesn't know are absent (`{}` when nothing was parsed) |
 | `duration_s` | wall time of the agent stage |
 | `gates` | `null` if gating didn't run; `failed` lists the gates that failed, timed out or errored, optional ones included |
+| `review` | absent unless gates passed. `mode` of the review policy, the rule's `verdict` (`auto`, `human`; `null` in `human` mode) and `reasons`, `landed`; when the rule landed it `commit`, when it tried and couldn't `not_landed` (`<kind>: <message>`, the kinds of `review-spec.md` §4.1) |
 | `workspace.kept` | the workspace was left in place (`--keep-workspace`, or the job failed) |
 
 ## `state.json` (v1)
@@ -195,7 +197,7 @@ One JSON object per line. Common fields: `v`, `at`, `type`, `job`.
 {"v":1,"at":"2026-12-18T15:41:24Z","type":"job-started","job":"20261218-154123-3b24","issue":"37014a0","workspace":"/home/me/src/shop-ws/20261218-154123-3b24","harness":"claude-code@2.1.285/claude-code-default","model":"sonnet"}
 {"v":1,"at":"2026-12-18T15:41:25Z","type":"warning","job":"20261218-154123-3b24","class":"unsandboxed","message":"worker is NOT sandboxed: harness `claude-code-default` has an empty sandbox.wrap"}
 {"v":1,"at":"2026-12-18T15:41:26Z","type":"candidate-recorded","job":"20261218-154123-3b24","tree":"bf2f05b9…","group":"bug:37014a0"}
-{"v":1,"at":"2026-12-18T15:41:28Z","type":"job-finished","job":"20261218-154123-3b24","outcome":"gates-passed","stage":"gating","tree":"bf2f05b9…","message":null}
+{"v":1,"at":"2026-12-18T15:41:28Z","type":"job-finished","job":"20261218-154123-3b24","outcome":"gates-passed","stage":"review","tree":"bf2f05b9…","message":null}
 ```
 
 | `type` | Extra fields |

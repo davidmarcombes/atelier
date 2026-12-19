@@ -201,6 +201,9 @@ impl Error {
                 "gates-failed-after-rebase" => {
                     "the rebased change fails the gates: reject or revise it".to_owned()
                 }
+                "issue-busy" => "`atelier review` lists what waits; `atelier jobs` what runs; \
+                                 `issues stop <issue>` if nothing is on it"
+                    .to_owned(),
                 _ => "see `atelier review show <candidate>`".to_owned(),
             },
         }

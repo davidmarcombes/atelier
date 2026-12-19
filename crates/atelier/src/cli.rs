@@ -1719,6 +1719,7 @@ mod tests {
                 exit: Some(1),
                 failed: vec!["test".into()],
             }),
+            review: None,
             workspace: WorkspaceInfo {
                 path: "/w/shop-ws/x".into(),
                 kept: false,

@@ -51,6 +51,8 @@ pub enum Stage {
     Snapshot,
     Record,
     Gating,
+    /// After gates passed: the issue waits for review; the rule may land it.
+    Review,
     Finish,
 }
 
@@ -63,6 +65,7 @@ impl Stage {
             Stage::Snapshot => "snapshot",
             Stage::Record => "record",
             Stage::Gating => "gating",
+            Stage::Review => "review",
             Stage::Finish => "finish",
         }
     }
@@ -77,6 +80,8 @@ pub enum Outcome {
     NoChange,
     Failed,
     Cancelled,
+    /// Gates passed and the rule landed it (`auto` review mode).
+    Landed,
 }
 
 impl Outcome {
@@ -87,13 +92,14 @@ impl Outcome {
             Outcome::NoChange => "no-change",
             Outcome::Failed => "failed",
             Outcome::Cancelled => "cancelled",
+            Outcome::Landed => "landed",
         }
     }
 
     /// Exit code of `run` and `wait` (docs/atelier-spec.md, "Exit codes").
     pub fn exit_code(self) -> i32 {
         match self {
-            Outcome::GatesPassed => 0,
+            Outcome::GatesPassed | Outcome::Landed => 0,
             Outcome::GatesFailed => 7,
             Outcome::NoChange => 8,
             Outcome::Failed => 9,
@@ -197,6 +203,24 @@ pub struct WorkspaceInfo {
     pub kept: bool,
 }
 
+/// What the review stage found (docs/review-spec.md §4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSummary {
+    /// The review policy's mode: `human`, `shadow` or `auto`.
+    pub mode: String,
+    /// The rule's verdict, `auto` or `human`; null in `human` mode.
+    pub verdict: Option<String>,
+    pub reasons: Vec<String>,
+    /// The rule landed it (outcome `landed`).
+    pub landed: bool,
+    /// The landed commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Why the rule tried to land it and couldn't (`<kind>: <message>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_landed: Option<String>,
+}
+
 /// `jobs/<id>/result.json`: how the job ended. Written once, atomically.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
@@ -217,6 +241,9 @@ pub struct JobResult {
     /// Agent wall-clock seconds.
     pub duration_s: Option<f64>,
     pub gates: Option<GatesSummary>,
+    /// The review stage's verdict (docs/review-spec.md §4), when gates passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewSummary>,
     pub workspace: WorkspaceInfo,
     /// One line for people and the manager agent.
     pub summary: String,

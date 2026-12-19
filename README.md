@@ -14,8 +14,9 @@ sets projects up (`init`, with rust, python, node and none stack profiles),
 checks a machine and a repository (`doctor`) and syncs code, issues and the
 ledger (`sync`), and runs agent jobs: `atelier run <issue>` puts an agent on
 an issue in a fresh jj workspace, then records and gates what it produced
-(`--detach`, `wait`, `logs`, `cancel` and `status` for background jobs). A
-`gates` runner and the orchestrator are next.
+(`--detach`, `wait`, `logs`, `cancel` and `status` for background jobs).
+`gates` runs a project's gate policy, read from the candidate's base commit,
+and attests each result to the ledger. The orchestrator is next.
 
 ## The three layers
 
@@ -42,6 +43,7 @@ crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
 crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs
+crates/gates/           the gates CLI: runs gate policies, attests results
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
 crates/proctree/        process trees on every OS (stop, kill, timeouts, detach)
 crates/winproc/         Windows process calls (Job Objects, Ctrl-Break); empty elsewhere

@@ -148,6 +148,11 @@ cost) record once the run is over.
 | `prompt` | blob (`@path`) | the task prompt |
 | `policy` | blob | the gate policy used |
 
+`attest` events written by `gates` carry their own keys (`policy_name`,
+`definition`, `gate_outcome`, `duration_s`, `exit_code`, `base`, `policy`,
+`log`; `gates-spec.md`, "Attestations"); the ledger stores them like any
+other meta.
+
 `record` warns when a well-known key is malformed (`malformed`), is a blob
 where text is expected (`is-a-blob`) or the reverse (`not-a-blob`), and when
 `base` is missing (`missing-base`: the candidate can't be replayed). The event

@@ -80,7 +80,7 @@ events (with group and meta), the attestations, and who promoted it.
 | `crates/atelier` | implemented: the `atelier` CLI for project chores (`init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036. Works the same on Windows, Linux and macOS: OS differences in `crates/proctree` and `crates/winproc`, ADR 0038 |
 | `crates/proctree` | implemented: process trees on every OS (spawn, stop, kill, deadline, detach), shared by `atelier` and `gates`; ADR 0038 |
 | `crates/winproc` | implemented: the Windows process calls (Job Objects, Ctrl-Break, liveness) behind a small safe interface; empty on other targets; ADR 0038 |
-| `gates` | **planned**: runs `gates.toml` on a candidate and attests the results; `atelier run` already calls it (`gates-spec.md`, ADR 0037) |
+| `crates/gates` | implemented: the `gates` CLI (`run`, `check`, `show`, `schema`); runs a policy of `.atelier/gates.toml`, read from the candidate's base commit, in the candidate's workspace and attests each result through the ledger library; `atelier run` calls it (`gates-spec.md`, ADRs 0037, 0039) |
 | orchestrator | **planned**: schedules jobs, decides between candidates, promotes, triggers sync |
 
 Nothing else is planned yet. New components get an ADR and an entry here.

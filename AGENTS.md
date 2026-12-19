@@ -15,6 +15,7 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
 | `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`, jobs     |
+| `crates/gates/`       | the `gates` CLI: runs a gate policy, attests results  |
 | `crates/cliout/`      | output formats shared by the three CLIs               |
 | `crates/proctree/`    | process trees on every OS, shared by atelier and gates |
 | `crates/winproc/`     | Windows process calls (Job Objects, Ctrl-Break); the only `unsafe` |
@@ -29,7 +30,7 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/harness-spec.md`| DRAFT spec: harness profiles, usage parsers           |
 | `docs/atelier-spec.md`| DRAFT spec: atelier commands, stack profiles, init    |
 | `docs/cli-conventions.md` | DRAFT: `--format`, compact output, `--help` examples |
-| `docs/gates-spec.md`  | DRAFT spec: `gates.toml`, `gates run` contract        |
+| `docs/gates-spec.md`  | spec v1: `gates.toml`, `gates` commands, runner contract (schema: `docs/gates.schema.json`) |
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
@@ -46,6 +47,7 @@ intentionally promoted states land in git (the **code store**). See
 | picking, starting, filing or closing issues; changing `crates/issues/` | `agents/issues.md`  |
 | changing `crates/viewer/` or adding a viewer source      | `agents/viewer.md` + `agents/rust.md` |
 | changing `crates/atelier/` or `templates/`, adding a stack | `agents/atelier.md` + `agents/rust.md` |
+| writing a gate or policy, or changing `crates/gates/`    | `docs/gates-spec.md` + `agents/gates.md` (Project gates) |
 | changing a spec rule, a parser, or a pure graph/state function | `agents/verification.md`      |
 | adding or changing CLI output, flags or `--help`         | `agents/cli.md`                     |
 | about to say a task is done                              | `agents/gates.md`                   |

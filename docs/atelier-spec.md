@@ -112,7 +112,7 @@ A stack is a folder `templates/stacks/<name>/`, embedded in the binary
 <name>/
   profile.toml        required
   mise.toml           required: the tool pins
-  gates.toml          required: default gates (docs/gates-spec.md)
+  gates.toml          required: default gates, v1 (docs/gates-spec.md)
   agents/<name>.md    optional: stack instructions for agents
   files/**            optional: files copied to the project root
                       (`*.j2` rendered as templates, suffix dropped)
@@ -160,11 +160,14 @@ variable is an error) with these variables:
 | `atelier_version`  | this binary's version                                    |
 | `tested_versions`  | tool name → tested range from `templates/tools.toml`     |
 | `stack_agents`     | whether the profile has `agents/<stack>.md`              |
-| `gates_policy`, `gates`, `any_ok_codes` | from the profile's `gates.toml`     |
+| `gates`            | the `default` policy's gates: `name`, `command` (or `builtin`), `required` |
+| `policies`         | every policy name in the profile's `gates.toml`         |
 | `ignored_dirs`     | the profile's `gitignore` directories, regex-escaped     |
 
 The profile's `agents/<stack>.md` is copied as is, and `AGENTS.md` links it.
-The profile's `gates.toml` is copied to `.atelier/gates.toml`.
+The profile's `gates.toml` is copied to `.atelier/gates.toml`. Profiles are
+validated with the `gates` crate's rules (`gates check` without the machine
+checks).
 
 ## 4. `init`
 
@@ -320,7 +323,8 @@ agent only edits files in its workspace [0036]. Runtime files:
    `bug:<short>`, with meta `harness`, `model`, `base`, the usage keys,
    `duration_s`, `prompt` (the rendered prompt, as a blob) and `job`.
 6. **gating**: `gates run --cand <tree> --workspace <path> [--policy P]
-   --format json` (`docs/gates-spec.md`, Runner contract). Exit 0:
+   --format json` (`docs/gates-spec.md`, Runner contract); `gates` reads the
+   policy from the job's base commit, recorded as `base` [0039]. Exit 0:
    `gates-passed`; 1: `gates-failed`; anything else, or JSON that doesn't match, is a stage
    failure (`failed`). `gates` is found like every tool (`ATELIER_GATES`, then
    `PATH`); if it isn't installed the job fails with a hint.
@@ -383,8 +387,6 @@ under "This machine".
 
 ## 9. Out of scope, planned
 
-- **Gates runner**: the `gates` binary implementing the Runner contract in
-  `docs/gates-spec.md`; until it exists, jobs fail at `gating`.
 - **Template upgrades**: re-rendering templates for a newer atelier with a
   three-way merge. Today `reinit` only adds what's missing.
 - **Multiple stacks** in one project.

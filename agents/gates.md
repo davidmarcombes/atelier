@@ -38,6 +38,20 @@ happens, say so in your report.
 - Changed a parser? Run its fuzz target for a minute (`agents/verification.md`).
 - `AGENTS.md` ≤ ~100 lines, each `agents/*.md` ≤ ~80 lines.
 
+## Project gates (`gates` v1)
+
+Projects define their gates in `.atelier/gates.toml` (`docs/gates-spec.md`;
+templates in `templates/stacks/*/gates.toml`, rendered into each project's
+`agents/gates.md`). When you write or change one:
+
+- `gates run` reads the policy from the **base commit**, never the
+  candidate (ADR 0039): a change to it judges later work, not its own.
+- Plain `argv`, no shell and no wrapper (`mise exec --`); scripts live in
+  `.atelier/gates/` and are named in `argv`.
+- Run `gates check` (`cargo run -p gates -- check --file …`) before
+  proposing a policy change, and keep `docs/gates.schema.json` current
+  (`gates schema`; a test checks it).
+
 ## Reporting
 
 In your final message, for each gate say **pass** or **fail**, and paste:

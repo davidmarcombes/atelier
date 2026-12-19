@@ -95,6 +95,7 @@ dependencies = [
  "ledger",
  "minijinja",
  "proctree",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",

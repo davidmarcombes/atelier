@@ -11,6 +11,7 @@ use crate::{Error, IoContext, Result};
 pub const PROJECT: &str = ".atelier/project.toml";
 pub const LOG: &str = ".atelier/init.log";
 pub const GATES: &str = ".atelier/gates.toml";
+pub const REVIEW: &str = crate::review::format::FILE;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

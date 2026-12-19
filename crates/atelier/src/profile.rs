@@ -5,6 +5,7 @@
 //! same name as a whole. A profile folder holds exactly:
 //!
 //! - `profile.toml`, `gates.toml`, `mise.toml` (all required),
+//! - `review.toml` (optional; default: the `none` stack's),
 //! - `agents/<name>.md` (optional),
 //! - `files/**` (optional; written into the project, see `templates`).
 //!
@@ -61,6 +62,10 @@ pub struct Profile {
     pub gates: gates::format::GatesFile,
     /// `gates.toml` as written, copied into projects.
     pub gates_toml: String,
+    /// `review.toml`, parsed (docs/review-spec.md).
+    pub review: crate::review::format::ReviewFile,
+    /// `review.toml` as written (or the default), copied into projects.
+    pub review_toml: String,
     /// `mise.toml` as written.
     pub mise_toml: String,
     /// Tool → pinned version, from `mise.toml`'s `[tools]`.
@@ -72,6 +77,19 @@ pub struct Profile {
     pub source: Source,
     /// `sha256:<hex>` over every file of the profile.
     pub hash: String,
+}
+
+/// The review policy of a profile without `review.toml`: the `none` stack's.
+fn default_review() -> Result<String> {
+    BUILTIN
+        .get_file("stacks/none/review.toml")
+        .and_then(|f| f.contents_utf8())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            Error::Environment(
+                "templates/stacks/none/review.toml is missing from the binary".into(),
+            )
+        })
 }
 
 /// Parse and validate one profile from its files (path relative to the
@@ -88,12 +106,13 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
     };
     let agents_file = format!("agents/{dir_name}.md");
     for path in files.keys() {
-        let known = ["profile.toml", "gates.toml", "mise.toml"].contains(&path.as_str())
+        let known = ["profile.toml", "gates.toml", "mise.toml", "review.toml"]
+            .contains(&path.as_str())
             || *path == agents_file
             || path.starts_with("files/");
         if !known {
             return Err(bad(format!(
-                "unexpected file {path} (allowed: profile.toml, gates.toml, mise.toml, {agents_file}, files/**)"
+                "unexpected file {path} (allowed: profile.toml, gates.toml, mise.toml, review.toml, {agents_file}, files/**)"
             )));
         }
     }
@@ -102,6 +121,12 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
         .map_err(|e| bad(format!("profile.toml: {e}")))?;
     let gates_toml = need("gates.toml")?.clone();
     let gates = gates::format::parse(&gates_toml).map_err(|e| bad(format!("gates.toml: {e}")))?;
+    let review_toml = match files.get("review.toml") {
+        Some(t) => t.clone(),
+        None => default_review()?,
+    };
+    let review =
+        crate::review::format::parse(&review_toml).map_err(|e| bad(format!("review.toml: {e}")))?;
     let mise_toml = need("mise.toml")?.clone();
     let pins = mise_pins(&mise_toml).map_err(|m| bad(format!("mise.toml: {m}")))?;
 
@@ -135,6 +160,18 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
         return Err(bad(
             "gitignore entries must be single non-empty lines".into()
         ));
+    }
+    let mut review_problems = crate::review::format::rules(&review);
+    review_problems.extend(crate::review::format::with_gates(&review, &gates));
+    if !review_problems.is_empty() {
+        return Err(bad(format!(
+            "review.toml: {}",
+            review_problems
+                .iter()
+                .map(|p| format!("{}: {}", p.at, p.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )));
     }
     let problems = gates::check::rules(&gates);
     if !problems.is_empty() {
@@ -172,6 +209,8 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
         meta,
         gates,
         gates_toml,
+        review,
+        review_toml,
         mise_toml,
         pins,
         source,
@@ -380,6 +419,23 @@ mod tests {
         assert_eq!(p.pins["uv"], "0.13.17");
         assert_eq!(p.gates.gate["t"].timeout_s, 10);
         assert!(p.hash.starts_with("sha256:") && p.hash.len() == 7 + 64);
+        // no review.toml: the `none` stack's
+        assert_eq!(p.review.mode, crate::review::format::Mode::Shadow);
+        assert!(p.review_toml.contains("always_human"));
+    }
+
+    #[test]
+    fn review_toml_is_validated() {
+        let mut f = files(PROFILE, GATES, MISE);
+        f.insert("review.toml".into(), "v = 1\nmode = \"yolo\"\n".into());
+        let e = parse("py", &f, Source::Builtin).unwrap_err().to_string();
+        assert!(e.contains("review.toml"), "{e}");
+        f.insert(
+            "review.toml".into(),
+            "v = 1\n[auto]\npolicy = \"fast\"\n".into(),
+        );
+        let e = parse("py", &f, Source::Builtin).unwrap_err().to_string();
+        assert!(e.contains("no policy `fast`"), "{e}");
     }
 
     #[test]
@@ -447,6 +503,21 @@ mod tests {
                 p.meta.name
             );
             assert!(p.meta.tools.iter().any(|t| t == "gitleaks"));
+            assert_eq!(
+                p.review.mode,
+                crate::review::format::Mode::Shadow,
+                "{}",
+                p.meta.name
+            );
+            assert!(
+                p.review
+                    .auto
+                    .always_human
+                    .iter()
+                    .any(|g| g == ".atelier/**"),
+                "{}",
+                p.meta.name
+            );
         }
     }
 

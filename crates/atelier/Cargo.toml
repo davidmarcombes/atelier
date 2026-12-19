@@ -23,6 +23,8 @@ issues = { path = "../issues" }
 ledger = { path = "../ledger" }
 minijinja = { workspace = true }
 proctree = { path = "../proctree" }
+# The review.toml JSON Schema (docs/review.schema.json), like gates.toml's.
+schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

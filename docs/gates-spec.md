@@ -175,16 +175,18 @@ with the same hash came from the same check.
 Globs: `*` within a path segment, `?` one character, `**` any number of
 segments; a pattern without `/` matches the file name in any directory.
 
-Every stack's default policy ends with `tests-touched` and `gates-config`.
+Every stack's default policy ends with `tests-touched`, `gates-config` and
+`review-config` (`atelier review check`: `.atelier/review.toml` stays valid;
+`review-spec.md`).
 
 ## Default gates
 
 | Stack  | `default` policy |
 |--------|------------------|
-| rust   | fmt (`cargo fmt --check`), clippy (`-D warnings`), test, secrets, tests-touched, gates-config |
-| python | lint (`ruff check`), format (`ruff format --check`), types (`uv run --with mypy mypy .`), test (`uv run --with pytest pytest`), secrets, tests-touched, gates-config |
-| node   | lint (`npm run lint --if-present`), test (`npm test`), secrets, tests-touched, gates-config; policy `typescript` adds types (`npx --no-install tsc --noEmit`) |
-| none   | secrets, tests-touched, gates-config |
+| rust   | fmt (`cargo fmt --check`), clippy (`-D warnings`), test, secrets, tests-touched, gates-config, review-config |
+| python | lint (`ruff check`), format (`ruff format --check`), types (`uv run --with mypy mypy .`), test (`uv run --with pytest pytest`), secrets, tests-touched, gates-config, review-config |
+| node   | lint (`npm run lint --if-present`), test (`npm test`), secrets, tests-touched, gates-config, review-config; policy `typescript` adds types (`npx --no-install tsc --noEmit`) |
+| none   | secrets, tests-touched, gates-config, review-config |
 
 **secrets**: `gitleaks dir . --redact --no-banner --exit-code 3`. `dir` mode
 doesn't read `.gitignore`, so `init` writes a `.gitleaks.toml` that extends

@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "atelier review.toml (v1)",
+  "description": "Who decides whether candidates land, and when a rule may.",
+  "type": "object",
+  "properties": {
+    "auto": {
+      "description": "When the rule may land a candidate without a human.",
+      "$ref": "#/$defs/Auto",
+      "default": {
+        "max_changed_files": 10,
+        "max_changed_lines": 200,
+        "policy": "default"
+      }
+    },
+    "close_issue": {
+      "description": "Landing closes the candidate's issue. Default `true`.",
+      "type": "boolean",
+      "default": true
+    },
+    "mode": {
+      "description": "`human`: only humans decide. `shadow`: humans decide, and the rule's\nverdict is recorded next to theirs. `auto`: the rule lands what it\nmay. Default `human`.",
+      "$ref": "#/$defs/Mode",
+      "default": "human"
+    },
+    "push": {
+      "description": "`auto`: push the bookmark after each land. Default `human`.",
+      "$ref": "#/$defs/Push",
+      "default": "human"
+    },
+    "v": {
+      "description": "Format version; must be 1.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "v"
+  ],
+  "$defs": {
+    "Auto": {
+      "description": "Conditions for the rule to say `auto`; all must hold.",
+      "type": "object",
+      "properties": {
+        "always_human": {
+          "description": "Globs (gates-spec syntax); a change to any matching path always\nneeds a human.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "issue_types": {
+          "description": "Issue types the rule may land (`bug`, `feat`, `chore`, `epic`).\nEmpty: any type.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_changed_files": {
+          "description": "Most changed files. Default 10.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 10,
+          "minimum": 0
+        },
+        "max_changed_lines": {
+          "description": "Most added + removed lines (text files). Default 200.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 200,
+          "minimum": 0
+        },
+        "policy": {
+          "description": "The gate policy (in `gates.toml`) whose required gates must have\npassed. Default `default`.",
+          "type": "string",
+          "default": "default"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Mode": {
+      "description": "Who decides.",
+      "type": "string",
+      "enum": [
+        "human",
+        "shadow",
+        "auto"
+      ]
+    },
+    "Push": {
+      "description": "Who pushes after a land.",
+      "type": "string",
+      "enum": [
+        "human",
+        "auto"
+      ]
+    }
+  }
+}

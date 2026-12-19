@@ -27,5 +27,10 @@ params = { paths = ["tests/**", "**/tests/**", "benches/**"] }
 [gate.gates-config]
 builtin = "gates-config"
 
+# .atelier/review.toml must stay valid (docs/review-spec.md).
+[gate.review-config]
+argv = ["atelier", "review", "check"]
+timeout_s = 60
+
 [policy.default]
-gates = ["fmt", "clippy", "test", "secrets", "tests-touched", "gates-config"]
+gates = ["fmt", "clippy", "test", "secrets", "tests-touched", "gates-config", "review-config"]

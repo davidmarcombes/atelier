@@ -33,6 +33,10 @@ To propose a policy change:
 2. Run `gates check` and fix every problem it reports.
 3. Say so in your report: a human reviews and promotes policy changes.
 
+The same holds for `.atelier/review.toml`, which says when a change may land
+without a human (`atelier review check` validates it; the `review-config`
+gate runs it). Any change under `.atelier/` always waits for a human.
+
 ## Writing a gate
 
 - `argv` is a plain command, never a shell string; run through no wrapper.

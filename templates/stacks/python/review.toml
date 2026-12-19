@@ -1,0 +1,20 @@
+# Who may land a candidate (docs/review-spec.md). Read from the base
+# commit, like gates.toml: a candidate can't loosen its own review.
+v = 1
+# human: people decide. shadow: people decide, and what the rule would have
+# done is recorded next to their decision (`atelier review stats`).
+# auto: the rule lands what it may; the rest waits for a person.
+mode = "shadow"
+# auto: push the bookmark after each land.
+push = "human"
+
+[auto]
+max_changed_lines = 200
+max_changed_files = 10
+issue_types = ["bug", "chore"]
+# A change to any of these always needs a person.
+always_human = [
+  ".atelier/**", "AGENTS.md", "CLAUDE.md", "agents/**", "mise.toml",
+  ".gitignore", ".gitattributes", ".github/**", "docs/decisions/**",
+  "pyproject.toml", "uv.lock", "requirements*.txt",
+]

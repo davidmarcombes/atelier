@@ -28,7 +28,15 @@ atelier [--format F] wait [<job>…] [--any | --all] [--timeout S] [--repo <dir>
 atelier [--format F] logs <job> [--tail N] [-f] [--repo <dir>]
 atelier [--format F] cancel <job> [--repo <dir>]
 atelier [--format F] status [--repo <dir>]
+atelier [--format F] review check [--file F] [--repo <dir>]
+atelier [--format F] review schema
 ```
+
+`review check` validates `.atelier/review.toml` (`docs/review-spec.md` §2;
+schema `docs/review.schema.json`, printed by `review schema`): exit 0 when
+it is valid, 1 when it has problems (`{"file", "ok", "problems": [{"at",
+"message"}], "review"}`; compact `problem <at> <message>` or `ok <mode>`).
+An unreadable file is an `io` error.
 
 - `--format human|json|compact` (`docs/cli-conventions.md`): default human on
   a terminal, else compact. `--json` is `--format json`. Compact lines are
@@ -113,6 +121,8 @@ A stack is a folder `templates/stacks/<name>/`, embedded in the binary
   profile.toml        required
   mise.toml           required: the tool pins
   gates.toml          required: default gates, v1 (docs/gates-spec.md)
+  review.toml         optional: review policy (docs/review-spec.md);
+                      default: the `none` stack's
   agents/<name>.md    optional: stack instructions for agents
   files/**            optional: files copied to the project root
                       (`*.j2` rendered as templates, suffix dropped)
@@ -165,9 +175,14 @@ variable is an error) with these variables:
 | `ignored_dirs`     | the profile's `gitignore` directories, regex-escaped     |
 
 The profile's `agents/<stack>.md` is copied as is, and `AGENTS.md` links it.
-The profile's `gates.toml` is copied to `.atelier/gates.toml`. Profiles are
-validated with the `gates` crate's rules (`gates check` without the machine
-checks).
+The profile's `gates.toml` is copied to `.atelier/gates.toml`, and its
+`review.toml` to `.atelier/review.toml`. Profiles are validated with the
+`gates` crate's rules (`gates check` without the machine checks) and the
+review rules (`review check`, whose `auto.policy` must exist in the
+profile's `gates.toml`). Every built-in review policy starts in `shadow`
+mode [0040], and every built-in default gate policy has a `review-config`
+gate (`atelier review check`), so `atelier` must be on the `PATH` gates
+run with.
 
 ## 4. `init`
 

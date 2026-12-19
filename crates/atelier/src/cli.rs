@@ -88,6 +88,11 @@ pub enum Command {
   atelier status
   atelier status --json")]
     Status(StatusArgs),
+    /// Human review of candidates: the review policy (docs/review-spec.md).
+    #[command(after_help = "Examples:
+  atelier review check
+  atelier review schema > docs/review.schema.json")]
+    Review(ReviewArgs),
     /// Run a job created by `run --detach` (internal).
     #[command(name = "__job-exec", hide = true)]
     JobExec(JobExecArgs),
@@ -121,6 +126,34 @@ pub struct RunArgs {
     /// Keep the workspace after the job (failed jobs always keep it).
     #[arg(long)]
     pub keep_workspace: bool,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewArgs {
+    #[command(subcommand)]
+    pub action: ReviewAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReviewAction {
+    /// Validate a review policy (`.atelier/review.toml`); exit 1 on problems.
+    #[command(after_help = "Examples:
+  atelier review check
+  atelier review check --file new-review.toml")]
+    Check(ReviewCheckArgs),
+    /// Print the JSON Schema of `review.toml`.
+    #[command(after_help = "Examples:
+  atelier review schema > docs/review.schema.json")]
+    Schema,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewCheckArgs {
+    /// The file to check, relative to the repository root.
+    #[arg(long, default_value = crate::review::format::FILE)]
+    pub file: PathBuf,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -404,6 +437,7 @@ impl Cli {
             Command::Logs(a) => wrap(logs(a, self.format.resolve())),
             Command::Cancel(a) => wrap(cancel(a)),
             Command::Status(a) => wrap(status(a)),
+            Command::Review(a) => wrap(review_cmd(a)),
             Command::CtrlBreak(a) => match crate::proc::ctrl_break(a.pid) {
                 Ok(()) => Outcome::ok(Output {
                     json: serde_json::json!({ "sent": a.pid }),
@@ -691,6 +725,13 @@ impl Cli {
             }),
             error,
         }
+    }
+}
+
+fn review_cmd(a: &ReviewArgs) -> Result<Output> {
+    match &a.action {
+        ReviewAction::Check(c) => crate::review::check_cmd(&repo_root(c.repo.as_deref())?, &c.file),
+        ReviewAction::Schema => Ok(crate::review::schema_cmd()),
     }
 }
 

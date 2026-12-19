@@ -36,8 +36,8 @@ close_issue = true       # landing closes the issue (default: true)
 
 [auto]                   # all must hold for the rule to say "auto"
 policy = "default"       # the gate policy that must have passed (default: "default")
-max_changed_lines = 200  # added + removed lines, text files
-max_changed_files = 10
+max_changed_lines = 200  # added + removed lines, text files (default 200)
+max_changed_files = 10   # (default 10)
 issue_types = ["bug", "chore"]          # empty or absent: any type
 always_human = [                        # globs (gates-spec syntax); any change here → human
   ".atelier/**", "AGENTS.md", "agents/**",
@@ -52,7 +52,8 @@ always_human = [                        # globs (gates-spec syntax); any change 
   default, not an error. `atelier init` writes the file with
   `mode = "shadow"` and the stack's `always_human` defaults.
 - `atelier review check [--file F]` validates a file (default
-  `.atelier/review.toml`; exit 0 ok, 1 problems, 2 unreadable). Stack
+  `.atelier/review.toml`; exit 0 ok, 1 problems; an unreadable file is an
+  `io` error, exit 4). Stack
   templates add it as a gate, so a candidate that edits the file gets it
   checked; the edit itself is under `.atelier/**`, so it always needs a
   human.

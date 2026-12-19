@@ -40,7 +40,10 @@ relies on: `docs/atelier-spike.md`, `docs/jobs-spike.md`. ADRs 0029–0032,
    - `mise.toml`: pin every tool in `tools`, exact versions, plus
      `gitleaks`.
    - `gates.toml`: the stack's lint/format/types/test gates, then the
-     `secrets` gate copied from another stack.
+     `secrets`, `tests-touched`, `gates-config` and `review-config` gates
+     copied from another stack.
+   - `review.toml`: copy another stack's and add the stack's manifests and
+     lockfiles to `always_human`.
    - optional `agents/<name>.md` (linked from `AGENTS.md`) and `files/**`
      (`*.j2` rendered with the template variables).
 3. Add the stack to the tables in `docs/atelier-spec.md` §2 and

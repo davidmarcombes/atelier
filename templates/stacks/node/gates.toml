@@ -29,10 +29,15 @@ params = { paths = ["test/**", "tests/**", "**/__tests__/**", "*.test.*", "*.spe
 [gate.gates-config]
 builtin = "gates-config"
 
+# .atelier/review.toml must stay valid (docs/review-spec.md).
+[gate.review-config]
+argv = ["atelier", "review", "check"]
+timeout_s = 60
+
 [policy.default]
-gates = ["lint", "test", "secrets", "tests-touched", "gates-config"]
+gates = ["lint", "test", "secrets", "tests-touched", "gates-config", "review-config"]
 
 # For TypeScript projects: `gates run --policy typescript`, or make it the
 # default by adding "types" above.
 [policy.typescript]
-gates = ["lint", "types", "test", "secrets", "tests-touched", "gates-config"]
+gates = ["lint", "types", "test", "secrets", "tests-touched", "gates-config", "review-config"]

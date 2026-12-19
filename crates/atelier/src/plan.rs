@@ -936,6 +936,7 @@ mod tests {
             .collect();
         out.push(("AGENTS.md".into(), "agents\n".into()));
         out.push((project::GATES.into(), p.gates_toml.clone()));
+        out.push((project::REVIEW.into(), p.review_toml.clone()));
         out
     }
 
@@ -990,6 +991,7 @@ mod tests {
                 "issues",
                 "AGENTS.md",
                 ".atelier/gates.toml",
+                ".atelier/review.toml",
                 ".atelier/project.toml",
                 ".atelier/init.log",
                 "jj change",

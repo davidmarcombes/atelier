@@ -16,6 +16,7 @@ pub mod proc;
 pub mod profile;
 pub mod project;
 pub mod prompt;
+pub mod review;
 pub mod sync;
 pub mod templates;
 pub mod tools;

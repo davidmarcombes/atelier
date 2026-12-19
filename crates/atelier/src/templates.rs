@@ -148,6 +148,7 @@ pub fn outputs(profile: &Profile, vars: &Vars) -> Result<Vec<(String, String)>> 
         }
     }
     out.push((project::GATES.to_owned(), profile.gates_toml.clone()));
+    out.push((project::REVIEW.to_owned(), profile.review_toml.clone()));
     Ok(out)
 }
 

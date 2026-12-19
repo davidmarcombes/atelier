@@ -35,5 +35,10 @@ params = { paths = ["tests/**", "test_*.py", "*_test.py", "conftest.py"] }
 [gate.gates-config]
 builtin = "gates-config"
 
+# .atelier/review.toml must stay valid (docs/review-spec.md).
+[gate.review-config]
+argv = ["atelier", "review", "check"]
+timeout_s = 60
+
 [policy.default]
-gates = ["lint", "format", "types", "test", "secrets", "tests-touched", "gates-config"]
+gates = ["lint", "format", "types", "test", "secrets", "tests-touched", "gates-config", "review-config"]

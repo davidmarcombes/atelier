@@ -248,6 +248,7 @@ fn new_project(stack: &str, tools: &[(&'static str, &'static str)], marker: &str
         ".atelier/project.toml",
         ".atelier/init.log",
         ".atelier/gates.toml",
+        ".atelier/review.toml",
         marker,
     ] {
         assert!(dir.join(f).exists(), "{stack}: {f} missing");
@@ -270,6 +271,19 @@ fn new_project(stack: &str, tools: &[(&'static str, &'static str)], marker: &str
         )
     );
     assert!(env.changed(&dir, "@").is_empty(), "working copy not clean");
+    // The review policy is valid, and points at a policy gates.toml has.
+    let checked = env.ok(&dir, &["review", "check"]);
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(checked["review"]["mode"], "shadow");
+    std::fs::write(
+        dir.join("bad-review.toml"),
+        "v = 1\n[auto]\npolicy = \"nope\"\n",
+    )
+    .unwrap();
+    let bad = env.atelier(&dir, &["review", "check", "--file", "bad-review.toml"]);
+    assert_eq!(bad.code, 1, "{}", bad.stdout);
+    assert_eq!(bad.json()["problems"][0]["at"], "auto.policy");
+    std::fs::remove_file(dir.join("bad-review.toml")).unwrap();
     let committed = env.changed(&dir, "@-");
     assert!(committed.iter().any(|p| p == marker), "{committed:?}");
     assert_eq!(step(&plan, "ledger")["status"], "applied");

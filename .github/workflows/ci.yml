@@ -20,7 +20,20 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # This is a SHA-256 repository (ADR 0022); actions/checkout only
+      # handles SHA-1 ("couldn't find remote ref <64 hex>"), so fetch the
+      # commit by hand into a SHA-256 repository.
+      - name: checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" -c protocol.version=2 \
+            fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/ci"
+          git checkout -q --detach "$GITHUB_SHA"
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -46,7 +59,20 @@ jobs:
     runs-on: macos-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      # This is a SHA-256 repository (ADR 0022); actions/checkout only
+      # handles SHA-1 ("couldn't find remote ref <64 hex>"), so fetch the
+      # commit by hand into a SHA-256 repository.
+      - name: checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" -c protocol.version=2 \
+            fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/ci"
+          git checkout -q --detach "$GITHUB_SHA"
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: jdx/mise-action@v5
@@ -64,7 +90,20 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This is a SHA-256 repository (ADR 0022); actions/checkout only
+      # handles SHA-1 ("couldn't find remote ref <64 hex>"), so fetch the
+      # commit by hand into a SHA-256 repository.
+      - name: checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" -c protocol.version=2 \
+            fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/ci"
+          git checkout -q --detach "$GITHUB_SHA"
       - run: rustup toolchain install nightly --profile minimal
       - uses: taiki-e/install-action@v2
         with:

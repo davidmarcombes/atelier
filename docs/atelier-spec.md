@@ -1,7 +1,8 @@
 # atelier CLI: specification
 
 > **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032,
-> 0036 (jobs), 0042 (setup and the user config).
+> 0036 (jobs), 0042 (setup and the user config), 0043 (init's identity and
+> base bookmark).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -57,7 +58,7 @@ An unreadable file is an `io` error.
 
   | Command | Lines |
   |---------|-------|
-  | `init` | `step status command\|- detail` per plan step |
+  | `init` | `step status command\|- detail` per plan step, then `next <command>` per next step |
   | `doctor`, `setup` | `area check level detail fix\|-`, level `ok\|warn\|error` |
   | `sync` | `step status command detail` |
   | `doctor --dry-run` | one command per line (`init` and `sync` dry runs print their usual lines, status `todo`) |
@@ -229,8 +230,9 @@ holds nothing but `.git`, `.jj`, `.atelier/`, `mise.toml` and the profile's
 `files/`. Steps already done are skipped as usual.
 
 **Preflight.** Before anything is written, the machine checks of `doctor`
-run. A missing or out-of-range required tool stops `init` (exit 3); with
-`--dry-run` it is reported as a warning instead.
+run. A missing or broken required tool stops `init` (exit 3); with
+`--dry-run` it is reported as a warning instead. A required tool outside
+its tested range is a warning; optional tools are left to `doctor`.
 
 Steps, in order. Each checks its own state first and does nothing if it is
 already done, so `init` can always be re-run.
@@ -252,10 +254,16 @@ already done, so `init` can always be re-run.
    `* text=auto eol=lf`, so every checkout has LF line endings. Every file
    atelier writes has LF endings, on every OS [0038].
 7. **Ledger**: `ledger init --machine <id>` (through the library) when the
-   ledger isn't set up. Without a machine id the step is a warning that
-   gives the exact command; atelier never picks an id.
+   ledger isn't set up. The id is `--machine-id`, else
+   `ATELIER_MACHINE_ID`, else the user config's `machine_id` (§9). Without
+   one the step is a warning that gives the exact command; atelier never
+   picks an id.
 8. **Issues**: check git-bug and its identity (`issues init`, through the
-   library). No identity is a warning with the command to create one.
+   library). When there is no identity and the repository has none at
+   all, create one from git's `user.name` and `user.email`
+   (`git-bug user new --non-interactive -n <name> -e <email>`) [0043]. A
+   repository that has identities (a clone) gets a warning to adopt one
+   (`git-bug user adopt <id>`); no git user is a warning saying to set it.
 9. **Templates** (§3). A file that exists with different content is never
    overwritten: atelier's version goes to `<file>.atelier-new` instead
    (`new`/`adopt`), or the file is left as it is (`reinit`).
@@ -267,8 +275,26 @@ already done, so `init` can always be re-run.
     stack <name>)"`, or `"Update workshop setup (…)"` in `reinit`. In `new`
     mode it holds everything; otherwise only the paths atelier wrote
     (`*.atelier-new` files are never committed). Nothing is pushed.
+12. **Base bookmark** [0043]: jobs start from `[jobs] base` (default
+    `main`) and read their gate policy from it, so it must hold the setup.
+    After the change of step 11 (`@-`): `jj bookmark set <base> -r @-` when
+    the bookmark doesn't exist and the repository has no bookmarks at all
+    (a new project), or when it is the change's parent (an adopted
+    project: it moves forward). Otherwise a warning with the commands
+    (rebase the change onto the bookmark, then move it); atelier never moves
+    a bookmark sideways. With nothing to commit, the step only checks
+    (read-only, `--ignore-working-copy`) that the bookmark exists and has
+    `.atelier/project.toml`, and warns if not. This step runs after the
+    change, so it isn't in `init.log`.
 
 A run with nothing to do makes no change, writes no log, and exits 0.
+
+**Next steps.** After a run (and with `--dry-run`), `init` lists what to do
+next: the fix for each warning among the ledger, issues and bookmark
+steps, `atelier setup --harness <name>` when `atelier run` has no default
+harness (neither `[jobs] harness` nor the user config's), then filing an
+issue and running a job. JSON: `"next": [..]` in the plan; human: a
+`next:` block; compact: `next <command>` lines.
 
 ### `.atelier/project.toml`
 

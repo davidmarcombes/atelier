@@ -70,12 +70,21 @@ pub enum Action {
     LedgerInit {
         machine: String,
     },
-    IssuesCheck,
+    /// Check git-bug and its identity; with `create`, make the identity
+    /// (name, email) when the repository has none at all.
+    IssuesCheck {
+        create: Option<(String, String)>,
+    },
     Log,
     Commit {
         message: String,
         /// `None`: everything in the working copy (new projects).
         paths: Option<Vec<String>>,
+    },
+    /// Point bookmark `name` at the setup change: create it in a new
+    /// repository, move it forward when it is the change's parent.
+    Bookmark {
+        name: String,
     },
 }
 
@@ -106,7 +115,22 @@ impl Step {
         let command = match &action {
             Action::Run(argv) => Some(exec::display(argv)),
             Action::LedgerInit { machine } => Some(format!("ledger init --machine {machine}")),
-            Action::IssuesCheck => Some("issues init".to_owned()),
+            Action::IssuesCheck { create: None } => Some("issues init".to_owned()),
+            Action::IssuesCheck {
+                create: Some((name, email)),
+            } => Some(exec::display(&exec::argv(&[
+                "git-bug",
+                "user",
+                "new",
+                "--non-interactive",
+                "-n",
+                name,
+                "-e",
+                email,
+            ]))),
+            Action::Bookmark { name } => Some(exec::display(&exec::argv(&[
+                "jj", "bookmark", "set", name, "-r", "@-",
+            ]))),
             Action::Commit { message, paths } => {
                 let mut argv = exec::argv(&["jj", "commit", "-m"]);
                 argv.push(message.clone());
@@ -135,6 +159,8 @@ pub struct Plan {
     pub warnings: Vec<String>,
     /// `<file>.atelier-new` files written next to files atelier won't overwrite.
     pub sidecars: Vec<String>,
+    /// What to do next, as commands (filled in by [`next_steps`]).
+    pub next: Vec<String>,
 }
 
 /// Ledger state as seen before the plan runs.
@@ -143,6 +169,26 @@ pub enum LedgerState {
     NotInitialized,
     Ready(String),
     Unreadable(String),
+}
+
+/// git-bug's state in an existing repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssuesState {
+    /// The current identity, as `name (short id)`.
+    Ready(String),
+    /// No current identity; `others`: the repository has identities (a
+    /// clone), so one should be adopted rather than created.
+    NoIdentity { others: bool },
+    /// Anything else, as (message, fix).
+    Problem(String, String),
+}
+
+/// Whether the base bookmark holds the setup (`.atelier/project.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseState {
+    Missing,
+    WithoutSetup,
+    WithSetup,
 }
 
 /// Everything [`build`] needs to know about the directory.
@@ -160,8 +206,10 @@ pub struct State {
     pub longpaths: Option<bool>,
     /// `None`: no repository yet.
     pub ledger: Option<LedgerState>,
-    /// `None`: not checked yet (no repository). `Err`: (message, fix).
-    pub issues: Option<std::result::Result<String, (String, String)>>,
+    /// `None`: not checked yet (no repository).
+    pub issues: Option<IssuesState>,
+    /// `None`: no jj repository yet.
+    pub base: Option<BaseState>,
 }
 
 /// The fixed inputs of [`build`].
@@ -177,6 +225,10 @@ pub struct Ctx<'a> {
     pub today: String,
     /// Plan the Windows-only steps (`core.longpaths`).
     pub windows: bool,
+    /// git's `user.name` and `user.email`, for a new git-bug identity.
+    pub git_identity: Option<(String, String)>,
+    /// The bookmark jobs start from (`[jobs] base`, default `main`).
+    pub base: String,
 }
 
 fn sidecar(path: &str) -> String {
@@ -449,25 +501,48 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
         }
     }
 
-    // 7. Issues (a check: git-bug and an identity).
-    match &state.issues {
-        Some(Ok(identity)) => steps.push(Step::new(
+    // 7. Issues: git-bug and an identity, created from git's user.name
+    //    and user.email when the repository has none.
+    let problem = |msg: &str, fix: &str, steps: &mut Vec<Step>, warnings: &mut Vec<String>| {
+        warnings.push(format!("issues: {msg}; fix: {fix}"));
+        steps.push(Step::new(
+            "issues",
+            Status::Warning,
+            format!("{msg}; fix: {fix}"),
+        ));
+    };
+    match (&state.issues, &ctx.git_identity) {
+        (Some(IssuesState::Ready(identity)), _) => steps.push(Step::new(
             "issues",
             Status::AlreadyDone,
             format!("git-bug identity: {identity}"),
         )),
-        Some(Err((msg, fix))) => {
-            warnings.push(format!("issues: {msg}; fix: {fix}"));
-            steps.push(Step::new(
+        (Some(IssuesState::Problem(msg, fix)), _) => problem(msg, fix, &mut steps, &mut warnings),
+        (Some(IssuesState::NoIdentity { others: true }), _) => problem(
+            "no git-bug identity is set, and the repository has some",
+            "adopt yours: git-bug user adopt <id> (`git-bug user` lists them)",
+            &mut steps,
+            &mut warnings,
+        ),
+        (Some(IssuesState::NoIdentity { others: false }) | None, Some((name, email))) => {
+            steps.push(Step::todo(
                 "issues",
-                Status::Warning,
-                format!("{msg}; fix: {fix}"),
+                format!("git-bug identity `{name} <{email}>` (from git config) unless one is set"),
+                Action::IssuesCheck {
+                    create: Some((name.clone(), email.clone())),
+                },
             ));
         }
-        None => steps.push(Step::todo(
+        (Some(IssuesState::NoIdentity { others: false }), None) => problem(
+            "no git-bug identity is set, and git has no user.name and user.email to make one",
+            "git config --global user.name \"Your Name\"; git config --global user.email you@example.com; then atelier init again",
+            &mut steps,
+            &mut warnings,
+        ),
+        (None, None) => steps.push(Step::todo(
             "issues",
             "check git-bug and its identity",
-            Action::IssuesCheck,
+            Action::IssuesCheck { create: None },
         )),
     }
 
@@ -523,18 +598,49 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
             "one change with this setup",
             Action::Commit { message, paths },
         ));
+        // 11. The base bookmark, so jobs start from (and read their gate
+        //     policy from) the setup.
+        steps.push(Step::todo(
+            "bookmark",
+            format!("`{}` at the setup change", ctx.base),
+            Action::Bookmark {
+                name: ctx.base.clone(),
+            },
+        ));
     } else {
         steps.push(Step::new(
             "jj change",
             Status::AlreadyDone,
             "nothing changed",
         ));
+        let b = &ctx.base;
+        match state.base {
+            Some(BaseState::WithSetup) => steps.push(Step::new(
+                "bookmark",
+                Status::AlreadyDone,
+                format!("`{b}` has the setup"),
+            )),
+            Some(other) => {
+                let msg = format!(
+                    "`{b}` {}: jobs start from it; point it at the change with .atelier/: \
+                     jj bookmark set {b} -r <change>",
+                    if other == BaseState::Missing {
+                        "doesn't exist"
+                    } else {
+                        "doesn't have the setup"
+                    }
+                );
+                warnings.push(format!("bookmark: {msg}"));
+                steps.push(Step::new("bookmark", Status::Warning, msg));
+            }
+            None => {}
+        }
     }
     Ok((steps, warnings, sidecars))
 }
 
 /// Read-only look at the directory and the tools' view of it.
-fn inspect(dir: &Path, paths: &[String], runner: &Runner) -> State {
+fn inspect(dir: &Path, paths: &[String], base: &str, runner: &Runner) -> State {
     let mut state = State {
         has_jj: dir.join(".jj").is_dir(),
         has_git: dir.join(".git").exists(),
@@ -556,7 +662,7 @@ fn inspect(dir: &Path, paths: &[String], runner: &Runner) -> State {
             Ok(ledger::query::Setup::NotInitialized) => LedgerState::NotInitialized,
             Err(e) => LedgerState::Unreadable(e),
         });
-        state.issues = Some(issue_check(dir));
+        state.issues = Some(issues_state(dir));
         state.longpaths = runner
             .probe(
                 dir,
@@ -566,14 +672,80 @@ fn inspect(dir: &Path, paths: &[String], runner: &Runner) -> State {
             .filter(exec::Outcome::success)
             .map(|o| o.stdout.trim() == "true");
     }
+    if state.has_jj {
+        state.base = Some(base_state(dir, base, runner));
+    }
     state
 }
 
-fn issue_check(dir: &Path) -> std::result::Result<String, (String, String)> {
+/// Read-only (`--ignore-working-copy`): does bookmark `name` exist, and
+/// does its tree have `.atelier/project.toml`?
+fn base_state(dir: &Path, name: &str, runner: &Runner) -> BaseState {
+    let jj = |args: &[&str]| {
+        let mut argv = exec::argv(&["jj", "--ignore-working-copy"]);
+        argv.extend(args.iter().map(|a| (*a).to_owned()));
+        runner
+            .probe(dir, &argv)
+            .ok()
+            .filter(exec::Outcome::success)
+            .map_or_else(String::new, |o| o.stdout.trim().to_owned())
+    };
+    let rev = format!("bookmarks(exact:{name:?})");
+    let commit = jj(&["log", "--no-graph", "-r", &rev, "-T", "commit_id"]);
+    if commit.is_empty() {
+        return BaseState::Missing;
+    }
+    if jj(&["file", "list", "-r", &commit, project::PROJECT]).is_empty() {
+        BaseState::WithoutSetup
+    } else {
+        BaseState::WithSetup
+    }
+}
+
+fn issue_check(dir: &Path) -> std::result::Result<String, issues::Error> {
     doctor::issues_api(dir)
         .check()
         .map(|r| format!("{} ({})", r.identity.name, r.identity.short))
-        .map_err(|e| (doctor::first_line(&e), doctor::issues_fix(&e)))
+}
+
+fn issues_state(dir: &Path) -> IssuesState {
+    match issue_check(dir) {
+        Ok(identity) => IssuesState::Ready(identity),
+        Err(e) if e.kind() == "no-identity" => IssuesState::NoIdentity {
+            others: has_identities(dir),
+        },
+        Err(e) => IssuesState::Problem(doctor::first_line(&e), doctor::issues_fix(&e)),
+    }
+}
+
+/// Does the repository hold git-bug identities (a clone)?
+fn has_identities(dir: &Path) -> bool {
+    issues::gitbug::GitBug::with_program(dir, Some(exec::program("git-bug")))
+        .identities()
+        .is_ok_and(|ids| !ids.is_empty())
+}
+
+/// The bookmark jobs start from: `[jobs] base`, else `main`.
+fn base_bookmark(dir: &Path) -> String {
+    ProjectToml::read(dir)
+        .ok()
+        .flatten()
+        .and_then(|p| p.jobs)
+        .and_then(|j| j.base)
+        .unwrap_or_else(|| crate::jobs::DEFAULT_BASE.to_owned())
+}
+
+/// git's `user.name` and `user.email`, as seen from `dir`.
+fn git_identity(dir: &Path, runner: &Runner) -> Option<(String, String)> {
+    let get = |key: &str| {
+        runner
+            .probe(dir, &exec::argv(&["git", "config", "--get", key]))
+            .ok()
+            .filter(exec::Outcome::success)
+            .map(|o| o.stdout.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    Some((get("user.name")?, get("user.email")?))
 }
 
 /// The run's mode and stack, from the directory's contents, its
@@ -696,8 +868,9 @@ pub fn prepare(
         paths.push(p.clone());
         paths.push(sidecar(p));
     }
+    let base = base_bookmark(dir);
     let state = if exists {
-        inspect(dir, &paths, runner)
+        inspect(dir, &paths, &base, runner)
     } else {
         State::default()
     };
@@ -710,12 +883,16 @@ pub fn prepare(
         extra: inputs.extra.clone(),
         today: project::today(),
         windows: cfg!(windows),
+        git_identity: git_identity(if exists { dir } else { Path::new(".") }, runner),
+        base,
     };
     let (mut steps, mut warnings, sidecars) = build(&state, &ctx)?;
     let preflight = if errors.is_empty() {
+        // Optional tools are `doctor`'s business, not every init's.
+        let required = |name: &str| tools.iter().any(|t| t.name == name && t.required);
         let warns: Vec<String> = checks
             .iter()
-            .filter(|c| c.level == Level::Warn)
+            .filter(|c| c.level == Level::Warn && required(&c.name))
             .map(|c| format!("{}: {}", c.name, c.detail))
             .collect();
         warnings.extend(warns.iter().map(|w| format!("preflight: {w}")));
@@ -745,6 +922,7 @@ pub fn prepare(
         steps,
         warnings,
         sidecars,
+        next: Vec::new(),
     })
 }
 
@@ -795,17 +973,7 @@ pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<
             Mode::Reinit => "re-run",
         }
     )];
-    let last = |runner: &Runner| {
-        runner
-            .records()
-            .last()
-            .map_or_else(String::new, |r| match (r.via, r.exit) {
-                ("library", Some(_)) => format!("[library ok] {}", r.command),
-                ("library", None) => format!("[library failed] {}", r.command),
-                (_, Some(c)) => format!("[exit {c}] {}", r.command),
-                (_, None) => format!("[not started] {}", r.command),
-            })
-    };
+    let last = last_record;
 
     for i in 0..plan.steps.len() {
         if plan.steps[i].status != Status::Todo {
@@ -836,20 +1004,32 @@ pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<
                 log.push(last(runner));
                 r.map(|()| None)
             }
-            Action::IssuesCheck => {
-                let r = issue_check(&dir);
-                runner.record_library(&exec::argv(&["issues", "init"]), r.is_ok());
+            Action::IssuesCheck { create } => {
+                let r = identity(&dir, create.as_ref(), runner, &mut log);
                 log.push(last(runner));
+                if let Ok(Ok(d)) = &r
+                    && !d.starts_with("created")
+                {
+                    // An identity was there: nothing was created.
+                    plan.steps[i].command = Some("issues init".into());
+                }
                 match r {
-                    Ok(identity) => Ok(Some(format!("git-bug identity: {identity}"))),
-                    Err((msg, fix)) => {
-                        plan.warnings.push(format!("issues: {msg}; fix: {fix}"));
-                        plan.steps[i].status = Status::Warning;
-                        plan.steps[i].detail = format!("{msg}; fix: {fix}");
+                    Ok(Ok(detail)) => Ok(Some(detail)),
+                    Ok(Err(msg)) => {
+                        warn_step(plan, i, "issues", msg);
                         continue;
                     }
+                    Err(e) => Err(e),
                 }
             }
+            Action::Bookmark { name } => match bookmark(&dir, &name, runner) {
+                Ok(Ok(detail)) => Ok(Some(detail)),
+                Ok(Err(msg)) => {
+                    warn_step(plan, i, "bookmark", msg);
+                    continue;
+                }
+                Err(e) => Err(e),
+            },
             Action::Log => write_log(&dir, &log).map(|()| None),
             Action::Commit { message, paths } => {
                 let mut argv = exec::argv(&["jj", "commit", "-m"]);
@@ -865,21 +1045,189 @@ pub fn execute(plan: &mut Plan, inputs: &Inputs, runner: &mut Runner) -> Result<
                     plan.steps[i].detail = d;
                 }
             }
-            Err(e) => {
-                plan.steps[i].status = Status::Failed;
-                if !plan
-                    .steps
-                    .iter()
-                    .any(|s| s.id == project::LOG && s.status == Status::Applied)
-                {
-                    log.push(format!("# FAILED: {e}"));
-                    let _ = write_log(&dir, &log);
-                }
-                return Err(e);
-            }
+            Err(e) => return fail_step(plan, i, &dir, &mut log, e),
         }
     }
     Ok(())
+}
+
+/// Step `i` ended with a problem the user fixes: a warning, not a failure.
+fn warn_step(plan: &mut Plan, i: usize, what: &str, msg: String) {
+    plan.warnings.push(format!("{what}: {msg}"));
+    plan.steps[i].status = Status::Warning;
+    plan.steps[i].detail = msg;
+    plan.steps[i].command = None;
+}
+
+/// `issues init`, creating the git-bug identity `create` first when the
+/// repository has none at all. `Ok(Err(..))`: a warning with its fix.
+fn identity(
+    dir: &Path,
+    create: Option<&(String, String)>,
+    runner: &mut Runner,
+    log: &mut Vec<String>,
+) -> Result<std::result::Result<String, String>> {
+    let mut r = issue_check(dir);
+    let mut created = false;
+    if let (Err(e), Some((name, email))) = (&r, create)
+        && e.kind() == "no-identity"
+        && !has_identities(dir)
+    {
+        let argv = exec::argv(&[
+            "git-bug",
+            "user",
+            "new",
+            "--non-interactive",
+            "-n",
+            name,
+            "-e",
+            email,
+        ]);
+        let made = runner.run(dir, &argv);
+        log.push(last_record(runner));
+        made?;
+        created = true;
+        r = issue_check(dir);
+    }
+    runner.record_library(&exec::argv(&["issues", "init"]), r.is_ok());
+    Ok(match r {
+        Ok(identity) if created => Ok(format!("created git-bug identity: {identity}")),
+        Ok(identity) => Ok(format!("git-bug identity: {identity}")),
+        Err(e) => Err(format!(
+            "{}; fix: {}",
+            doctor::first_line(&e),
+            doctor::issues_fix(&e)
+        )),
+    })
+}
+
+/// The last command run, as an `init.log` line.
+fn last_record(runner: &Runner) -> String {
+    runner
+        .records()
+        .last()
+        .map_or_else(String::new, |r| match (r.via, r.exit) {
+            ("library", Some(_)) => format!("[library ok] {}", r.command),
+            ("library", None) => format!("[library failed] {}", r.command),
+            (_, Some(c)) => format!("[exit {c}] {}", r.command),
+            (_, None) => format!("[not started] {}", r.command),
+        })
+}
+
+/// Mark step `i` failed, record the failure in `init.log` unless the log
+/// was already written (and committed), and return the error.
+fn fail_step(plan: &mut Plan, i: usize, dir: &Path, log: &mut Vec<String>, e: Error) -> Result<()> {
+    plan.steps[i].status = Status::Failed;
+    if !plan
+        .steps
+        .iter()
+        .any(|s| s.id == project::LOG && s.status == Status::Applied)
+    {
+        log.push(format!("# FAILED: {e}"));
+        let _ = write_log(dir, log);
+    }
+    Err(e)
+}
+
+/// Point bookmark `name` at the setup change `@-`, just committed: create
+/// it when the repository has no bookmarks at all (a new project), move it
+/// forward when it is the change's parent (an adopted project). Anything
+/// else is left to the user: `Ok(Err(message))`.
+fn bookmark(
+    dir: &Path,
+    name: &str,
+    runner: &mut Runner,
+) -> Result<std::result::Result<String, String>> {
+    let read = |runner: &Runner, args: &[&str]| -> Result<String> {
+        let mut argv = exec::argv(&["jj"]);
+        argv.extend(args.iter().map(|a| (*a).to_owned()));
+        let out = runner.probe(dir, &argv).ctx(|| exec::display(&argv))?;
+        if !out.success() {
+            return Err(Error::CommandFailed {
+                command: exec::display(&argv),
+                status: format!("exit code {:?}", out.code),
+                stderr: out.stderr,
+            });
+        }
+        Ok(out.stdout.trim().to_owned())
+    };
+    let ids = |text: String| -> Vec<String> { text.lines().map(str::to_owned).collect() };
+    let setup = read(
+        runner,
+        &["log", "--no-graph", "-r", "@-", "-T", "commit_id"],
+    )?;
+    let short = cliout::short(&setup).to_owned();
+    let rev = format!("bookmarks(exact:{name:?})");
+    let current = read(
+        runner,
+        &["log", "--no-graph", "-r", &rev, "-T", "commit_id"],
+    )?;
+    let parents = ids(read(
+        runner,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "parents(@-)",
+            "-T",
+            "commit_id ++ \"\\n\"",
+        ],
+    )?);
+    let any = read(
+        runner,
+        &["log", "--no-graph", "-r", "bookmarks()", "-T", "commit_id"],
+    )?;
+    let set = exec::argv(&["jj", "bookmark", "set", name, "-r", "@-"]);
+    let how = if current == setup {
+        return Ok(Ok(format!("`{name}` is at the setup change {short}")));
+    } else if current.is_empty() && any.is_empty() {
+        format!("created `{name}` at the setup change {short}")
+    } else if parents.contains(&current) {
+        format!("moved `{name}` forward to the setup change {short}")
+    } else if current.is_empty() {
+        return Ok(Err(format!(
+            "no bookmark `{name}`, and the repository has others: jobs start from `{name}`; \
+             create it at the setup change ({short}) or set [jobs] base in .atelier/project.toml: \
+             jj bookmark set {name} -r {short}"
+        )));
+    } else {
+        return Ok(Err(format!(
+            "`{name}` isn't the setup change's parent, so atelier leaves it: \
+             jj rebase -r {short} -d {name}, then jj bookmark set {name} -r {short}"
+        )));
+    };
+    runner.run(dir, &set)?;
+    Ok(Ok(how))
+}
+
+/// What to do after `init`: fixes for its warnings, then the first issue
+/// and job. `harness`: whether `atelier run` has a default harness.
+pub fn next_steps(plan: &Plan, harness: bool) -> Vec<String> {
+    let warned = |id: &str| {
+        plan.steps
+            .iter()
+            .any(|s| s.id == id && s.status == Status::Warning)
+    };
+    let mut next = Vec::new();
+    if warned("ledger") {
+        next.push("atelier setup --machine-id <id>, then atelier init again".to_owned());
+    }
+    if warned("issues") {
+        next.push(
+            "give git-bug an identity (see the issues warning), then atelier init again".to_owned(),
+        );
+    }
+    if warned("bookmark") {
+        next.push(
+            "point the base bookmark at the setup change (see the bookmark warning)".to_owned(),
+        );
+    }
+    if !harness {
+        next.push("atelier setup --harness <name> (a default harness for atelier run)".to_owned());
+    }
+    next.push("issues new \"<title>\" --type feat --prio 2 -F <description.md>".to_owned());
+    next.push("atelier run <issue id>".to_owned());
+    next
 }
 
 fn write_log(dir: &Path, lines: &[String]) -> Result<()> {
@@ -950,6 +1298,8 @@ mod tests {
             extra: Vec::new(),
             today: "2026-12-18".into(),
             windows: false,
+            git_identity: Some(("Me".into(), "me@example.invalid".into())),
+            base: "main".into(),
         }
     }
 
@@ -996,9 +1346,18 @@ mod tests {
                 ".atelier/project.toml",
                 ".atelier/init.log",
                 "jj change",
+                "bookmark",
             ]
         );
         assert!(steps.iter().all(|s| s.status == Status::Todo));
+        assert_eq!(
+            command(&steps, "issues").as_deref(),
+            Some("git-bug user new --non-interactive -n Me -e me@example.invalid")
+        );
+        assert_eq!(
+            command(&steps, "bookmark").as_deref(),
+            Some("jj bookmark set main -r @-")
+        );
         assert_eq!(
             command(&steps, "stack init").as_deref(),
             Some("mise exec -- cargo init --vcs none --lib")
@@ -1025,7 +1384,7 @@ mod tests {
         let mut state = State {
             has_git: true,
             ledger: Some(LedgerState::NotInitialized),
-            issues: Some(Err(("no identity".into(), "git-bug user new …".into()))),
+            issues: Some(IssuesState::NoIdentity { others: true }),
             ..State::default()
         };
         state.files.insert("AGENTS.md".into(), "my own\n".into());
@@ -1078,7 +1437,8 @@ mod tests {
             mise_trusted: Some(true),
             mise_installed: Some(true),
             ledger: Some(LedgerState::Ready("m1".into())),
-            issues: Some(Ok("Me (abc1234)".into())),
+            issues: Some(IssuesState::Ready("Me (abc1234)".into())),
+            base: Some(BaseState::WithSetup),
             ..State::default()
         };
         for (p, content) in &c.outputs {
@@ -1100,8 +1460,22 @@ mod tests {
         );
         let (steps, warnings, sidecars) = build(&state, &c).unwrap();
         assert_eq!(ids(&steps, Status::Todo), Vec::<String>::new());
-        assert_eq!(steps.last().unwrap().detail, "nothing changed");
+        let change = steps.iter().find(|s| s.id == "jj change").unwrap();
+        assert_eq!(change.detail, "nothing changed");
+        assert_eq!(steps.last().unwrap().detail, "`main` has the setup");
         assert!(warnings.is_empty() && sidecars.is_empty());
+
+        // A base bookmark without the setup is reported, not moved: atelier
+        // doesn't know which change it should point at.
+        let mut no_base = state.clone();
+        no_base.base = Some(BaseState::Missing);
+        let (steps, warnings, _) = build(&no_base, &c).unwrap();
+        assert_eq!(ids(&steps, Status::Todo), Vec::<String>::new());
+        assert_eq!(ids(&steps, Status::Warning), ["bookmark"]);
+        assert!(
+            warnings[0].contains("jj bookmark set main -r <change>"),
+            "{warnings:?}"
+        );
 
         // Windows: long paths are a step of their own, done once.
         let mut win = c.clone();
@@ -1118,7 +1492,7 @@ mod tests {
         let (steps, _, _) = build(&state, &c).unwrap();
         assert_eq!(
             ids(&steps, Status::Todo),
-            ["ledger", ".atelier/init.log", "jj change"]
+            ["ledger", ".atelier/init.log", "jj change", "bookmark"]
         );
         assert_eq!(
             command(&steps, "jj change").as_deref(),
@@ -1127,6 +1501,45 @@ mod tests {
             )
         );
     }
+    #[test]
+    fn a_missing_identity_is_created_from_git_config_unless_others_exist() {
+        let profiles = Profiles::load(None).unwrap();
+        let none = profiles.get("none").unwrap();
+        let mut state = State {
+            has_git: true,
+            ledger: Some(LedgerState::Ready("m1".into())),
+            issues: Some(IssuesState::NoIdentity { others: false }),
+            ..State::default()
+        };
+        let mut c = ctx(Mode::Adopt, none);
+        let issues = |state: &State, c: &Ctx<'_>| {
+            let (steps, _, _) = build(state, c).unwrap();
+            steps.into_iter().find(|s| s.id == "issues").unwrap()
+        };
+        let s = issues(&state, &c);
+        assert_eq!(s.status, Status::Todo);
+        assert!(
+            s.detail.contains("`Me <me@example.invalid>`"),
+            "{}",
+            s.detail
+        );
+        // A clone with identities: adopt one, don't make a second.
+        state.issues = Some(IssuesState::NoIdentity { others: true });
+        let s = issues(&state, &c);
+        assert_eq!(s.status, Status::Warning);
+        assert!(s.detail.contains("git-bug user adopt"), "{}", s.detail);
+        // Nothing to make one from.
+        state.issues = Some(IssuesState::NoIdentity { others: false });
+        c.git_identity = None;
+        let s = issues(&state, &c);
+        assert_eq!(s.status, Status::Warning);
+        assert!(
+            s.detail.contains("git config --global user.name"),
+            "{}",
+            s.detail
+        );
+    }
+
     #[test]
     fn a_failed_new_run_is_resumed() {
         let failed = "# 2026-12-18T10:33:54Z atelier 0.1.0 init (stack rust, mode new)\n\

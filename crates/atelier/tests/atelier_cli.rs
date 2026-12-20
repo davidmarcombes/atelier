@@ -288,8 +288,18 @@ fn new_project(stack: &str, tools: &[(&'static str, &'static str)], marker: &str
     let committed = env.changed(&dir, "@-");
     assert!(committed.iter().any(|p| p == marker), "{committed:?}");
     assert_eq!(step(&plan, "ledger")["status"], "applied");
-    // No git-bug identity in a fresh repo: a warning, not a failure.
+    // No git-bug identity, and no git user to make one: a warning.
     assert_eq!(step(&plan, "issues")["status"], "warning");
+    // Jobs start from `main`: init created it at the setup change.
+    assert_eq!(step(&plan, "bookmark")["status"], "applied");
+    let at = |rev: &str| {
+        env.tool(
+            "jj",
+            &dir,
+            &["log", "--no-graph", "-r", rev, "-T", "commit_id"],
+        )
+    };
+    assert_eq!(at("main"), at("@-"));
     let log = std::fs::read_to_string(dir.join(".atelier/init.log")).unwrap();
     assert!(
         log.contains(&format!("ledger init --machine {MACHINE}")),
@@ -365,9 +375,35 @@ fn setup_then_init_uses_the_saved_machine_id() {
     });
     assert!(unchanged, "{again}");
 
+    // With a git user, init makes the git-bug identity from it.
+    std::fs::write(
+        env.root.join("gitconfig"),
+        "[user]\n\tname = Setup Test\n\temail = setup@example.invalid\n",
+    )
+    .unwrap();
     let dir = env.root.join("proj");
     let repo = dir.to_str().unwrap();
     let plan = env.ok(&env.cwd(), &["init", "--repo", repo, "--stack", "none"])["init"].clone();
+    let issues = plan["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "issues")
+        .unwrap()
+        .clone();
+    assert_eq!(issues["status"], "applied", "{plan}");
+    assert!(
+        issues["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("created git-bug identity: Setup Test"),
+        "{issues}"
+    );
+    // The default harness is set, so the next steps start with an issue.
+    assert_eq!(
+        plan["next"][0].as_str().unwrap().split(' ').next(),
+        Some("issues")
+    );
     let ledger = plan["steps"]
         .as_array()
         .unwrap()
@@ -548,8 +584,8 @@ fn sync_against_a_bare_repository() {
         "{after_no_push}"
     );
 
-    // An untracked bookmark is reported with the command that tracks it.
-    env.tool("jj", &dir, &["bookmark", "create", "main", "-r", "@-"]);
+    // An untracked bookmark (`main`, which init created) is reported with
+    // the command that tracks it.
     let doc = env.ok(&env.cwd(), &["sync", "--repo", repo]);
     let warnings = doc["sync"]["warnings"].to_string();
     assert!(

@@ -120,7 +120,10 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
     let profile_root = h.host_workspace_root(root, &repo);
     refuse_busy(root, &req.issue)?;
     let rt = Runtime::open(root)?;
-    let model = req.model.clone().unwrap_or_else(|| h.default_model.clone());
+    let model = spec
+        .model
+        .clone()
+        .unwrap_or_else(|| h.default_model.clone());
     let job = rt.create(|id| {
         let now = OffsetDateTime::now_utc();
         let path = profile_root.as_ref().map_or_else(

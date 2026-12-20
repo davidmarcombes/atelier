@@ -571,6 +571,12 @@ fn a_timeout_kills_the_agent_and_its_children() {
         return;
     };
     let pids = env.root.join("pids");
+    // The user config's model goes with its harness (atelier setup).
+    std::fs::write(
+        env.root.join("xdg/atelier/config.toml"),
+        "[jobs]\nharness = \"fake\"\nmodel = \"from-config\"\n",
+    )
+    .unwrap();
     let start = Instant::now();
     let (code, doc) = env.run(
         &[],
@@ -588,6 +594,7 @@ fn a_timeout_kills_the_agent_and_its_children() {
     assert_eq!(code, 9, "{doc:#}");
     assert_eq!(doc["result"]["stage"], "agent");
     assert_eq!(doc["result"]["reason"], "agent timed out after 2s");
+    assert_eq!(doc["result"]["model"], "from-config", "{doc:#}");
     let text = std::fs::read_to_string(&pids).unwrap();
     for pid in text.split_whitespace() {
         let pid: u64 = pid.parse().unwrap();

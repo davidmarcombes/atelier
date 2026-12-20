@@ -817,10 +817,14 @@ impl Cli {
             Err(e) => return Outcome::err(e),
         };
         if self.dry_run {
+            plan.next = plan::next_steps(&plan, has_default_harness(&inputs.dir));
             return Outcome::ok(plan_output(&plan, true));
         }
         let mut runner = Runner::new();
         let result = plan::execute(&mut plan, &inputs, &mut runner);
+        if result.is_ok() {
+            plan.next = plan::next_steps(&plan, has_default_harness(&inputs.dir));
+        }
         Outcome {
             output: Some(plan_output(&plan, false)),
             error: result.err(),
@@ -1517,6 +1521,12 @@ fn plan_output(plan: &Plan, dry_run: bool) -> Output {
             let _ = writeln!(h, "  - {s}");
         }
     }
+    if !plan.next.is_empty() {
+        let _ = writeln!(h, "next:");
+        for n in &plan.next {
+            let _ = writeln!(h, "  {n}");
+        }
+    }
     let todo = plan
         .steps
         .iter()
@@ -1561,7 +1571,24 @@ fn plan_compact(plan: &Plan) -> String {
             ],
         );
     }
+    for n in &plan.next {
+        push(&mut out, &["next", n.as_str()]);
+    }
     out
+}
+
+/// Does `atelier run` in `dir` have a harness without `--harness`?
+fn has_default_harness(dir: &Path) -> bool {
+    let project = crate::project::ProjectToml::read(dir)
+        .ok()
+        .flatten()
+        .and_then(|p| p.jobs)
+        .and_then(|j| j.harness);
+    project.is_some()
+        || crate::config::read()
+            .ok()
+            .and_then(|c| c.jobs.harness)
+            .is_some()
 }
 
 /// `<area> <check> <level> <detail> <fix|->`.
@@ -1727,6 +1754,7 @@ mod tests {
             ],
             warnings: vec!["issues: no identity".into()],
             sidecars: vec!["AGENTS.md.atelier-new".into()],
+            next: vec!["atelier run <issue id>".into()],
         };
         let out = Outcome {
             output: Some(plan_output(&plan, false)),

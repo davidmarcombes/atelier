@@ -14,6 +14,7 @@ which agent and model wrote it, what it cost, and which checks it passed.
 ## What it does
 
 ```sh
+atelier init --repo shop --stack rust   # once: a project with jj, ledger, issues, gates, main
 issues new "Parser drops the last line" --type bug   # plan the work
 atelier run 37014a0                     # an agent works on it, in its own workspace
 atelier review                          # what waits for a decision, and why

@@ -1,4 +1,4 @@
-//! `atelier`: project-level chores for workshop repositories (`init`,
+//! `atelier`: machine setup (`setup`) and project-level chores for workshop repositories (`init`,
 //! `doctor`, `sync`) and agent jobs (`run`, `jobs`, `wait`, `logs`,
 //! `cancel`, `status`). See `docs/atelier-spec.md`.
 //!
@@ -6,6 +6,7 @@
 //! [`exec`]; `ledger` and `issues` are called through their libraries.
 
 pub mod cli;
+pub mod config;
 pub mod doctor;
 pub mod exec;
 pub mod harness;
@@ -17,6 +18,7 @@ pub mod profile;
 pub mod project;
 pub mod prompt;
 pub mod review;
+pub mod setup;
 pub mod sync;
 pub mod templates;
 pub mod tools;

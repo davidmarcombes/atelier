@@ -77,7 +77,7 @@ fn setup(name: &str, tools: &[(&str, &str)]) -> Option<Env> {
         .filter(|(t, arg)| !runs(t, arg))
         .map(|(t, _)| (*t).to_owned())
         .collect();
-    for b in ["ledger", "issues"] {
+    for b in ["ledger", "issues", "gates"] {
         if !sibling(b).exists() {
             missing.push(format!("{b} (cargo build --workspace)"));
         }
@@ -138,6 +138,7 @@ impl Env {
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("ATELIER_LEDGER", sibling("ledger"))
             .env("ATELIER_ISSUES", sibling("issues"))
+            .env("ATELIER_GATES", sibling("gates"))
             .env("MISE_CONFIG_DIR", mise.join("config"))
             .env("MISE_CACHE_DIR", mise.join("cache"))
             .env("MISE_STATE_DIR", mise.join("state"))
@@ -314,6 +315,69 @@ fn init_new_python() {
 #[test]
 fn init_new_node() {
     new_project("node", &[], "package.json");
+}
+
+/// `setup` writes the user config (in the test's own `XDG_CONFIG_HOME`), a
+/// second run changes nothing, and `init` takes the machine id from it.
+#[test]
+fn setup_then_init_uses_the_saved_machine_id() {
+    let Some(env) = setup("setup", &core_and(&[])) else {
+        return;
+    };
+    let args = [
+        "setup",
+        "--no-install",
+        "--machine-id",
+        "from-setup",
+        "--harness",
+        "claude-code-default",
+        "--model",
+        "haiku",
+    ];
+    // The harness check fails where `claude` isn't installed (CI): the
+    // config is written either way.
+    let out = env.atelier(&env.cwd(), &args).json();
+    let config = env.root.join("xdg").join("atelier").join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("machine_id = \"from-setup\""), "{text}");
+    assert!(text.contains("harness = \"claude-code-default\""), "{text}");
+    let checks = out["checks"].as_array().unwrap();
+    let detail = |name: &str| {
+        checks
+            .iter()
+            .find(|c| c["area"] == "config" && c["name"] == name)
+            .map(|c| c["detail"].as_str().unwrap().to_owned())
+    };
+    assert!(detail("config.toml").unwrap().ends_with("written"), "{out}");
+    assert_eq!(detail("jobs.model").as_deref(), Some("haiku"));
+    for tool in ["jj", "git", "mise", "ledger", "issues", "gates"] {
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["area"] == "tools" && c["name"] == tool && c["level"] == "ok"),
+            "{tool}: {out}"
+        );
+    }
+
+    let again = env.atelier(&env.cwd(), &args).json();
+    let unchanged = again["checks"].as_array().unwrap().iter().any(|c| {
+        c["name"] == "config.toml" && c["detail"].as_str().unwrap().ends_with("unchanged")
+    });
+    assert!(unchanged, "{again}");
+
+    let dir = env.root.join("proj");
+    let repo = dir.to_str().unwrap();
+    let plan = env.ok(&env.cwd(), &["init", "--repo", repo, "--stack", "none"])["init"].clone();
+    let ledger = plan["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "ledger")
+        .unwrap()
+        .clone();
+    assert_eq!(ledger["status"], "applied", "{plan}");
+    let status = env.tool(sibling("ledger").to_str().unwrap(), &dir, &["status"]);
+    assert!(status.contains("from-setup"), "{status}");
 }
 
 #[test]

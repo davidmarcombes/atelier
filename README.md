@@ -87,7 +87,7 @@ agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
 crates/viewer/          atelier-view: local web UI over ledger and issues
-crates/atelier/         the atelier CLI: init, doctor, sync, agent jobs, review and landing
+crates/atelier/         the atelier CLI: setup, init, doctor, sync, agent jobs, review and landing
 crates/gates/           the gates CLI: runs gate policies, attests results
 crates/cliout/          output formats shared by the CLIs (human, json, compact)
 crates/proctree/        process trees on every OS (stop, kill, timeouts, detach)
@@ -96,16 +96,47 @@ templates/              stack profiles (gates, review policy), harness profiles,
 mise.toml               jj, git-bug and gitleaks versions CI installs
 docs/                   architecture, specs (draft), ADRs
 scripts/check.sh        every gate: fmt, clippy, rustdoc, machete, deny, tests
+scripts/install.ps1     install on Windows: mise, the binaries, then `atelier setup`
+scripts/install.sh      install on Linux/macOS: the binaries, then `atelier setup`
 fuzz/                   cargo-fuzz targets (nightly, run on demand)
 deny.toml               cargo-deny policy (advisories, licenses, sources)
 .github/workflows/      CI: scripts/check.sh on Linux and Windows; macOS non-blocking
 ```
 
-## Build
+## Install on a machine
 
-You need the toolchain pinned in `rust-toolchain.toml` (rustup installs it
-automatically) and a C compiler, because SQLite is bundled (on Windows, the
-MSVC build tools).
+You need [Rust](https://rustup.rs) with a C compiler, because SQLite is
+bundled (on Windows, the MSVC build tools), git, and the agent CLI your
+harness runs (Claude Code for the built-in one).
+
+On Windows, in PowerShell, without a checkout:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/davidmarcombes/atelier/main/scripts/install.ps1))) -MachineId desk -Harness claude-code-default
+```
+
+or from a checkout, `scripts\install.ps1 -MachineId desk -Harness
+claude-code-default` (`Get-Help scripts\install.ps1` for the options,
+`-DryRun` to see what it would do). It installs
+[mise](https://mise.jdx.dev/) with winget if it is missing and puts mise's
+shims on your user `PATH`.
+
+On Linux or macOS, from a checkout, with mise installed and its shims on
+`PATH`:
+
+```sh
+scripts/install.sh -- --machine-id desk --harness claude-code-default
+```
+
+Both install `ledger`, `issues`, `gates`, `atelier` and `atelier-view` with
+`cargo install`, then run `atelier setup`: that installs jj, git-bug and
+gitleaks with mise at the tested versions, saves the machine id and the
+default harness in `~/.config/atelier/config.toml`, and checks the harness
+runs. Re-run `atelier setup` any time; `atelier doctor` checks the machine
+and a repository. Details: [docs/atelier-spec.md](docs/atelier-spec.md)
+§9.
+
+## Build
 
 ```sh
 cargo build
@@ -116,9 +147,7 @@ cargo run -p atelier -- doctor
 cargo run -p atelier -- init --repo <new-dir> --stack rust --machine-id <id>
 ```
 
-`atelier` needs jj, git, git-bug, mise, gitleaks, `ledger` and `issues`
-(`atelier doctor` lists what's missing and how to install it); see
-[docs/atelier-spec.md](docs/atelier-spec.md). Its integration tests skip,
+`atelier`'s integration tests skip,
 with a message, when a tool is missing; tools can also be given as
 `ATELIER_<TOOL>=<path>`.
 

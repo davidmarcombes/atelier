@@ -1,11 +1,11 @@
 # atelier CLI: specification
 
 > **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032,
-> 0036 (jobs).
+> 0036 (jobs), 0042 (setup and the user config).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
-`atelier` is the umbrella CLI for project-level chores: setting up a
-workshop project (`init`), checking a machine and a repository (`doctor`),
+`atelier` is the umbrella CLI for project-level chores: making a machine
+ready (`setup`, §9), setting up a workshop project (`init`), checking a machine and a repository (`doctor`),
 and moving everything to and from a remote (`sync`). It stays thin. It
 **delegates** stack scaffolding to the stack's own tool (`cargo init`,
 `uv init`, `npm init`) [0029] and never wraps day-to-day commands: agents
@@ -16,6 +16,7 @@ workspace, its result recorded and gated by deterministic code [0036].
 ## 1. Commands
 
 ```
+atelier [--format F] [--dry-run] setup  [--machine-id <id>] [--harness H] [--model M] [--no-install]
 atelier [--format F] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name <name>]
                                         [--machine-id <id>] [-- <extra init args>]
 atelier [--format F] [--dry-run] doctor [--repo <dir>] [--profiles]
@@ -57,7 +58,7 @@ An unreadable file is an `io` error.
   | Command | Lines |
   |---------|-------|
   | `init` | `step status command\|- detail` per plan step |
-  | `doctor` | `area check level detail fix\|-`, level `ok\|warn\|error` |
+  | `doctor`, `setup` | `area check level detail fix\|-`, level `ok\|warn\|error` |
   | `sync` | `step status command detail` |
   | `doctor --dry-run` | one command per line (`init` and `sync` dry runs print their usual lines, status `todo`) |
   | `run`, `cancel` | `job outcome stage tree8\|- issue\|- summary` (`run --detach`: the job id) |
@@ -74,7 +75,8 @@ An unreadable file is an `io` error.
 - `--json`: one JSON document on stdout. On error it carries
   `"error": {"kind", "message", "hint", "exit"}` next to whatever report the
   command produced (a partial `init` plan, the `sync` steps).
-- `--dry-run`: print what would run and change nothing. `init` prints its
+- `--dry-run`: print what would run and change nothing. `setup` reports
+  what it would install and write; `init` prints its
   plan with each step's command; `doctor` lists the commands its checks run;
   `sync` lists its commands in order. `run`, `cancel`, `jobs clean`,
   `land`, `reject`, `revise` and `review prune` refuse
@@ -85,7 +87,8 @@ An unreadable file is an `io` error.
 - `--repo` defaults to the current directory (`init`) or the repository that
   contains it (`doctor`, `sync`; the nearest directory holding `.jj` or
   `.git`, not going up into a `GIT_CEILING_DIRECTORIES` entry).
-- `--machine-id` may come from `ATELIER_MACHINE_ID`.
+- `init --machine-id` may come from `ATELIER_MACHINE_ID`, else from the
+  user config (§9).
 
 ### Exit codes
 
@@ -288,8 +291,12 @@ for anything not ok. Exit 1 if any check is an error.
 
 - **machine**: each tool in `templates/tools.toml` is found and its version
   (the first `N.N[.N]` in its version output) is in the tested range.
-  Required: jj, git, git-bug, mise, ledger, issues, gitleaks. Optional (warn):
-  difftastic, ripgrep, fd, ast-grep.
+  Required: jj, git, git-bug, mise, ledger, issues, gates, gitleaks.
+  Optional (warn): difftastic, ripgrep, fd, ast-grep.
+- **config**: the user config (§9): `machine_id` and `jobs.harness` set
+  (warnings otherwise, with the `atelier setup` command), the harness a
+  known profile (an error otherwise), and `jobs.model` when set. An
+  unreadable or invalid file is an error.
 - **repo** (when in a repository): jj colocated with git; ledger initialised;
   a git-bug identity; `mise.toml` trusted and its tools installed;
   `project.toml` readable, its profile still present, from the same source,
@@ -417,7 +424,8 @@ loudly: on stderr at `run`, in `events.jsonl`, in `status`.
 
 ```toml
 [jobs]
-harness = "claude-code-default"           # default --harness; no built-in default
+harness = "claude-code-default"           # default --harness, before the user config's
+                                          # (§9); no built-in default
 base = "main"                             # default --base
 workspaces = "../{repo}-ws/{job_id}"      # workspace path, relative to the repo root;
                                           # a profile's sandbox.workspace_root wins
@@ -433,7 +441,62 @@ If something can't work on a machine (no Job Objects, say), the command
 fails with `unsupported` (exit 4) saying why; `atelier doctor` reports it
 under "This machine".
 
-## 9. Out of scope, planned
+## 9. `setup` and the user config
+
+`atelier setup` makes a machine ready; it needs no project and can be
+re-run. The installers run it last:
+
+- `scripts/install.ps1` (Windows PowerShell 5.1 and PowerShell 7): checks
+  for cargo and git; installs mise with winget if it is missing and adds
+  mise's shims directory to the user `PATH`; installs the five binaries
+  with `cargo install --locked`, from the checkout it is in (`--path`) or,
+  run on its own (`irm … | iex` style), from the git repository (`--git`);
+  then `atelier setup` with `-MachineId`, `-Harness`, `-Model`,
+  `-NoInstall` (no winget, no `PATH` change, `setup --no-install`) and
+  `-DryRun` passed on.
+- `scripts/install.sh` (unix, or Git Bash): the five binaries from a
+  checkout, then `atelier setup` with the arguments after `--`. mise is a
+  prerequisite.
+
+`setup` itself reports doctor-style checks (`doctor`'s formats), exit 1 if any is an
+error, in three areas:
+
+1. **tools**: every required tool of `templates/tools.toml`. One that is
+   missing or outside its tested range and has a `mise` spec there (jj,
+   git-bug, gitleaks: the repository's `mise.toml` pins) is installed with
+   `mise use -g <spec>`, then checked again. Installed but still not
+   runnable means mise's shims aren't on `PATH`: a warning saying so. The
+   others (git, mise itself, ledger, issues, gates) are reported with
+   their install hint. `--no-install` only reports.
+2. **config**: applies `--machine-id`, `--harness` and `--model` to the
+   user config and writes it if anything changed; then reports its values
+   as `doctor` does. An unknown `--harness` or a `--model` without any
+   harness is an error and writes nothing. atelier never picks a machine
+   id or a harness: a missing one is a warning with the command (the
+   machine id hint suggests the host name).
+3. **harness**: the configured harness's `version_cmd` runs (its
+   `harness` key, else an error: install and log in to the agent CLI),
+   and whether it is sandboxed (`doctor`'s sandbox check).
+
+The **user config** is `$XDG_CONFIG_HOME/atelier/config.toml` (else
+`~/.config/atelier/config.toml`; `HOME`, or `USERPROFILE` on Windows),
+next to the user's `harnesses/` and `stacks/` [0042]. It holds what
+belongs to the machine, not to a project:
+
+```toml
+machine_id = "desk"                  # init's --machine-id default
+[jobs]
+harness = "claude-code-default"      # run's --harness default, after project.toml's
+model = "sonnet"                     # run's --model default, with that harness only
+```
+
+All optional; unknown keys are errors. `setup` edits it in place, keeping
+comments and other lines. Precedence: a flag (or `ATELIER_MACHINE_ID`),
+then `.atelier/project.toml` `[jobs]`, then the user config, then the
+harness's `default_model`. `jobs.model` applies only when the harness in
+use is `jobs.harness`, because model names belong to an agent CLI.
+
+## 10. Out of scope, planned
 
 - **Template upgrades**: re-rendering templates for a newer atelier with a
   three-way merge. Today `reinit` only adds what's missing.

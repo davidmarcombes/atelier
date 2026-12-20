@@ -556,6 +556,13 @@ fn gate_failures_no_change_and_agent_failures() {
     );
     let r = env.atelier(&["run", &env.issue], &[]);
     assert_eq!(r.code, 5, "no harness given or configured");
+    // The user config's harness is the last default (`atelier setup`).
+    let config = env.root.join("xdg").join("atelier").join("config.toml");
+    std::fs::write(&config, "[jobs]\nharness = \"from-config\"\n").unwrap();
+    let r = env.atelier(&["run", &env.issue], &[]);
+    assert_eq!(r.code, 5);
+    assert!(r.stderr.contains("`from-config`"), "{}", r.stderr);
+    std::fs::remove_file(&config).unwrap();
 }
 
 #[test]

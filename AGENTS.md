@@ -14,7 +14,7 @@ intentionally promoted states land in git (the **code store**). See
 | `crates/ledger/`      | the `ledger` CLI and library                          |
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
 | `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
-| `crates/atelier/`     | the `atelier` CLI: `init`, `doctor`, `sync`, jobs     |
+| `crates/atelier/`     | the `atelier` CLI: `setup`, `init`, `doctor`, `sync`, jobs |
 | `crates/gates/`       | the `gates` CLI: runs a gate policy, attests results  |
 | `crates/cliout/`      | output formats shared by the three CLIs               |
 | `crates/proctree/`    | process trees on every OS, shared by atelier and gates |
@@ -35,6 +35,7 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/decisions/`     | ADRs, one per decision                                |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
+| `scripts/install.ps1`, `install.sh` | install on Windows / unix: binaries, then `atelier setup` |
 | `fuzz/`               | cargo-fuzz targets, nightly only (`agents/verification.md`) |
 | `deny.toml`           | dependency policy: advisories, licenses, sources      |
 

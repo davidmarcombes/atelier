@@ -59,10 +59,12 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         .and_then(|p| p.jobs)
         .unwrap_or_default();
     let all = harnesses(root)?;
+    let user = crate::config::read()?;
     let name = req
         .harness
         .clone()
         .or_else(|| config.harness.clone())
+        .or_else(|| user.jobs.harness.clone())
         .ok_or_else(|| Error::UnknownHarness {
             name: "(none given)".into(),
             available: all.names(),
@@ -89,8 +91,11 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
     };
     let spec = JobSpec {
         issue: req.issue.clone(),
+        model: req
+            .model
+            .clone()
+            .or_else(|| user.model_for(&name).map(str::to_owned)),
         harness: name,
-        model: req.model.clone(),
         base: Some(
             req.base
                 .clone()

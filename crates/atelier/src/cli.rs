@@ -37,6 +37,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Make this machine ready: install tools, set the machine id and the
+    /// default harness, check the harness.
+    #[command(after_help = "Examples:
+  atelier setup --machine-id desk --harness claude-code-default
+  atelier setup --model opus
+  atelier setup --dry-run")]
+    Setup(SetupArgs),
     /// Make a directory workshop-ready (new or existing project).
     #[command(after_help = "Examples:
   atelier init --repo ../shop --stack rust --machine-id laptop
@@ -124,10 +131,10 @@ pub enum Command {
 pub struct RunArgs {
     /// Issue id (or unique prefix).
     pub issue: String,
-    /// Harness profile (default: jobs.harness in .atelier/project.toml).
+    /// Harness profile (default: jobs.harness in .atelier/project.toml, else in the user config).
     #[arg(long)]
     pub harness: Option<String>,
-    /// Model (default: the harness's `default_model`).
+    /// Model (default: jobs.model in the user config for its harness, else the harness's `default_model`).
     #[arg(long)]
     pub model: Option<String>,
     /// Revision to start from (default: jobs.base in project.toml, else main).
@@ -179,10 +186,10 @@ pub struct ReviseArgs {
     /// revision job's prompt has it.
     #[arg(long)]
     pub reason: String,
-    /// Harness profile (default: jobs.harness in .atelier/project.toml).
+    /// Harness profile (default: jobs.harness in .atelier/project.toml, else in the user config).
     #[arg(long)]
     pub harness: Option<String>,
-    /// Model (default: the harness's `default_model`).
+    /// Model (default: jobs.model in the user config for its harness, else the harness's `default_model`).
     #[arg(long)]
     pub model: Option<String>,
     /// File appended to the rendered prompt.
@@ -378,12 +385,28 @@ pub struct InitArgs {
     /// Project name for the templates (default: the directory name).
     #[arg(long)]
     pub name: Option<String>,
-    /// This machine's ledger id ([a-z0-9-], 1-64 chars).
+    /// This machine's ledger id ([a-z0-9-], 1-64 chars) (default: `machine_id` in the user config).
     #[arg(long, env = "ATELIER_MACHINE_ID", value_parser = machine_id)]
     pub machine_id: Option<String>,
     /// Extra arguments for the stack's init command (new projects only).
     #[arg(last = true)]
     pub extra: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct SetupArgs {
+    /// This machine's ledger id ([a-z0-9-], 1-64 chars), saved for `atelier init`.
+    #[arg(long, value_parser = machine_id)]
+    pub machine_id: Option<String>,
+    /// Default harness profile for `atelier run`.
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Default model, used with that harness.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Don't install missing tools with mise; only report them.
+    #[arg(long)]
+    pub no_install: bool,
 }
 
 #[derive(Debug, Args)]
@@ -553,6 +576,10 @@ impl Cli {
             )));
         }
         match &self.command {
+            Command::Setup(a) => match self.setup(a) {
+                Ok(o) => Outcome::ok(o),
+                Err(e) => Outcome::err(e),
+            },
             Command::Init(a) => self.init(a),
             Command::Doctor(a) => match self.doctor(a) {
                 Ok(o) => Outcome::ok(o),
@@ -734,6 +761,39 @@ fn jobs_cmd(a: &JobsArgs) -> Result<Output> {
 }
 
 impl Cli {
+    fn setup(&self, a: &SetupArgs) -> Result<Output> {
+        let tools = tools::builtin()?;
+        let dir = current_dir()?;
+        let req = crate::setup::Request {
+            changes: crate::config::Changes {
+                machine_id: a.machine_id.clone(),
+                harness: a.harness.clone(),
+                model: a.model.clone(),
+            },
+            install: !a.no_install,
+            dry_run: self.dry_run,
+        };
+        let mut runner = Runner::new();
+        let report = crate::setup::run(&req, &tools, &mut runner, &dir);
+        let checks = &report.checks;
+        let errors = checks.iter().filter(|c| c.level == Level::Error).count();
+        let warnings = checks.iter().filter(|c| c.level == Level::Warn).count();
+        let config = report.config.as_ref().map(|p| p.display().to_string());
+        Ok(Output {
+            json: serde_json::json!({
+                "config": config,
+                "dry_run": self.dry_run,
+                "checks": to_json(checks),
+                "errors": errors,
+                "warnings": warnings,
+            }),
+            human: doctor_human(checks, errors, warnings),
+            compact: doctor_compact(checks),
+            warnings: Vec::new(),
+            code: i32::from(errors > 0),
+        })
+    }
+
     fn init(&self, a: &InitArgs) -> Outcome {
         let prepared = (|| {
             let profiles = Profiles::load(profile::user_dir().as_deref())?;
@@ -742,7 +802,10 @@ impl Cli {
                 dir: absolute(a.repo.as_deref())?,
                 stack: a.stack.clone(),
                 name: a.name.clone(),
-                machine_id: a.machine_id.clone(),
+                machine_id: match &a.machine_id {
+                    Some(m) => Some(m.clone()),
+                    None => crate::config::read()?.machine_id,
+                },
                 extra: a.extra.clone(),
             };
             let runner = Runner::new();
@@ -813,6 +876,13 @@ impl Cli {
         let harnesses =
             crate::harness::Harnesses::load(root.as_deref(), crate::harness::user_dir().as_deref())
                 .ok();
+        match crate::config::read() {
+            Ok(cfg) => checks.extend(crate::setup::settings(&cfg, harnesses.as_ref())),
+            Err(e) => checks.push(
+                Check::new("config", crate::config::FILE, Level::Error, e.to_string())
+                    .fix("fix or delete the file, then run atelier setup"),
+            ),
+        }
         checks.extend(doctor::system(
             &tools,
             &runner,

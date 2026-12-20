@@ -33,6 +33,9 @@ pub struct Tool {
     pub required: bool,
     /// How to install it.
     pub install: String,
+    /// What `atelier setup` passes to `mise use -g` to install it.
+    #[serde(default)]
+    pub mise: Option<String>,
 }
 
 impl Tool {
@@ -186,7 +189,7 @@ mod tests {
         assert_eq!(
             required,
             [
-                "jj", "git", "git-bug", "mise", "ledger", "issues", "gitleaks"
+                "jj", "git", "git-bug", "mise", "ledger", "issues", "gates", "gitleaks"
             ]
         );
         let optional: Vec<&str> = tools
@@ -197,5 +200,23 @@ mod tests {
         assert_eq!(optional, ["difftastic", "ripgrep", "fd", "ast-grep"]);
         let err = parse("[[tool]]\nname = \"x\"\nversion = []\nmin = \"1\"\nrequired = true\ninstall = \"\"\ncolour = 1\n").unwrap_err();
         assert!(err.to_string().contains("colour"), "{err}");
+    }
+
+    /// `atelier setup` installs what CI tests with: each `mise` spec is a
+    /// pin of the repository's mise.toml, and in the tested range.
+    #[test]
+    fn mise_specs_match_the_repository_pins() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mise.toml");
+        let pins: toml_edit::DocumentMut = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        let tools = builtin().unwrap();
+        let mut seen = 0;
+        for t in &tools {
+            let Some(spec) = &t.mise else { continue };
+            let (name, version) = spec.rsplit_once('@').unwrap();
+            assert_eq!(pins["tools"][name].as_str(), Some(version), "{spec}");
+            assert!(t.in_range(version), "{spec} outside {}", t.tested_range());
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
     }
 }

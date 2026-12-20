@@ -176,7 +176,7 @@ pub fn system(
     out
 }
 
-fn sandbox_check(h: &crate::harness::Harness) -> Check {
+pub(crate) fn sandbox_check(h: &crate::harness::Harness) -> Check {
     let name = format!("sandbox {}", h.name);
     let Some(first) = h.wrap.first() else {
         return Check::new(

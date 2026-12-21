@@ -144,8 +144,10 @@ machine, reaching the viewer.
 
 Watched paths: the ledger watches `<git-common-dir>/ledger/`, `refs/ledger`,
 `refs/ledger-remotes` and `packed-refs`; the
-issues source watches `refs/bugs`, `refs/identities`, `git-bug/` and
-`packed-refs` in the git common dir.
+issues source watches `refs/bugs`, `refs/identities` and `packed-refs` in
+the git common dir. Not `git-bug/`: git-bug rewrites its cache there on
+every read, so watching it makes every page that shows issues reload itself
+in a loop (and resets forms on it).
 
 ## Open questions
 

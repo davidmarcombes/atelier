@@ -277,14 +277,15 @@ impl Issues {
         })
     }
 
-    /// Paths whose changes mean the issues may have changed: git-bug's refs,
-    /// its cache directory, and `packed-refs`. Some may not exist yet.
+    /// Paths whose changes mean the issues may have changed: git-bug's refs
+    /// and `packed-refs`. Some may not exist yet. Not git-bug's cache
+    /// directory (`git-bug/`): git-bug writes it on every read, so a viewer
+    /// that reloads on change would reload forever.
     pub fn watch_paths(&self) -> Result<Vec<PathBuf>> {
         let common = self.gb.git_common_dir()?;
         Ok(vec![
             common.join("refs").join("bugs"),
             common.join("refs").join("identities"),
-            common.join("git-bug"),
             common.join("packed-refs"),
         ])
     }

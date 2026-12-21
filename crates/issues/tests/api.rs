@@ -122,4 +122,7 @@ fn create_detail_and_watch_paths() {
             .any(|p| p.ends_with("refs/bugs") || p.ends_with("refs\\bugs"))
     );
     assert!(paths[0].is_absolute());
+    // Reading must not touch a watched path, or a viewer that reloads on
+    // change loops (git-bug rewrites its cache, `git-bug/`, on every read).
+    assert!(!paths.iter().any(|p| p.ends_with("git-bug")));
 }

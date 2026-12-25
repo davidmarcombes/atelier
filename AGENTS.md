@@ -33,6 +33,7 @@ intentionally promoted states land in git (the **code store**). See
 | `docs/gates-spec.md`  | spec v1: `gates.toml`, `gates` commands, runner contract (schema: `docs/gates.schema.json`) |
 | `docs/review-spec.md` | DRAFT spec: review policy, human/rule decisions, landing (`atelier review`, `land`) |
 | `docs/decisions/`     | ADRs, one per decision                                |
+| `docs/todo.md`        | atelier's own work list (no `issues` on SHA-256 yet)  |
 | `agents/`             | task-specific instructions (see routing below)        |
 | `scripts/check.sh`    | runs every gate (`agents/gates.md`); CI runs it too   |
 | `scripts/install.ps1`, `install.sh` | install on Windows / unix: binaries, then `atelier setup` |

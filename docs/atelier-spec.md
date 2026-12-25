@@ -2,7 +2,9 @@
 
 > **DRAFT.** Describes `crates/atelier` as built. Decisions: ADR 0029–0032,
 > 0036 (jobs), 0042 (setup and the user config), 0043 (init's identity and
-> base bookmark).
+> base bookmark), 0044 (setup papercuts: jj settings, tool directories,
+> agent environment, the unsandboxed warning), 0045 (job variables, a
+> shared build cache).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -120,9 +122,19 @@ finished.
 Every external program is looked up as `ATELIER_<NAME>` (upper case, `-` →
 `_`; e.g. `ATELIER_GIT_BUG`), then, for git-bug only, `ISSUES_GIT_BUG`, then
 `PATH`, resolved with the `which` crate before anything is spawned (so
-`.exe`, `.cmd` and `PATHEXT` work the same as on unix). A program that isn't
-found is `missing-program` (exit 3), naming the program and what needed it
-(`atelier init` with a stack profile, a harness profile) [0038]. Every
+`.exe`, `.cmd` and `PATHEXT` work the same as on unix), then in atelier's
+**tool directories** [0044]: those `atelier setup` recorded (`tool_dirs` in
+the user config, §9), then mise's shims directory (`$MISE_DATA_DIR/shims`,
+else `%LOCALAPPDATA%\mise\shims` on Windows, `~/.local/share/mise/shims`
+elsewhere) and cargo's bin directory (`$CARGO_HOME/bin`, else
+`~/.cargo/bin`), where the installers put tools. Every child gets `PATH`
+with the tool directories it lacks appended, so the gates and the agent
+find them too. A shell opened before `setup` changed the user's `PATH`
+works the same; `doctor`'s `which <tool>` says when a tool was found only
+that way. A program that isn't found is `missing-program` (exit 3), naming
+the program, what needed it (`atelier init` with a stack profile, a harness
+profile) and where it was looked for, and saying to install it or open a
+new terminal [0038]. Every
 process atelier starts goes through one module (`exec`), and everything
 `init` runs is written to `.atelier/init.log`.
 
@@ -156,6 +168,7 @@ init = ["cargo", "init", "--vcs", "none"]   # argv, never a shell string; [] = n
 detect = ["Cargo.toml"]                     # relative paths; any one present = this stack
 tools = ["gitleaks"]                        # each must be pinned in mise.toml
 gitignore = ["/target"]                     # lines for .gitignore
+job_env = { CARGO_TARGET_DIR = "{cache}/cargo-target" }  # optional: job variables (§8)
 ```
 
 Rules:
@@ -247,7 +260,15 @@ already done, so `init` can always be re-run.
 5. **Version control**: `jj git init --colocate` without `.jj`;
    `jj git colocation enable` when `.jj` exists without git; nothing when
    both exist. On Windows only, then `git config core.longpaths true` unless
-   it is already true.
+   it is already true. Then jj's settings, in the repository's jj config
+   (`jj config set --repo`), each only when no config level sets it (`jj
+   config get`/`list` from the project, or from the temp directory before
+   the repository exists, so another repository's settings don't count)
+   [0044]: `user.name` and `user.email` from git's, so commits have an
+   author (no git value either: a warning with `jj config set --user`), and
+   `snapshot.max-new-file-size = "10MiB"`: jj's default, 1MiB, leaves
+   larger new files (data sets) untracked. jj keeps a repository's config
+   under the user's config directory, not in `.jj/`.
 6. **`.gitignore`**: append missing lines under `# added by atelier`; never
    remove or reorder. atelier adds `mise.local.toml` and `.mise.local.toml`,
    then the profile's lines. **`.gitattributes`** likewise gets
@@ -443,8 +464,32 @@ job still runs `finish`.
 - `status` is the "what now" view, under ~15 compact lines: ready issues,
   running jobs, recent results, warnings (unsandboxed harness, lost jobs).
 
-An unsandboxed harness (empty `sandbox.wrap`) is allowed but warned about
-loudly: on stderr at `run`, in `events.jsonl`, in `status`.
+An unsandboxed harness (empty `sandbox.wrap`) is allowed but warned about:
+on stderr at `run` (and in its JSON `warnings`) the first time it runs in a
+project, remembered in the runtime directory (`notices/`, runtime-spec.md);
+on every job in `events.jsonl` and `job.json` (`sandboxed`), in `status`
+while it runs, and in `doctor`'s `sandbox <name>` check [0044].
+
+### Job environment
+
+The agent runs with atelier's environment minus the harness's `env_remove`
+(except `env_keep`), plus the job variables (below) unless the harness is
+sandboxed, plus the harness's `env` (harness-spec.md). The built-in Claude
+Code profile drops a parent agent session's `CLAUDE*` and `ANTHROPIC*`
+variables, so `atelier run` works from inside one [0044].
+
+**Job variables** [0045] come from the stack profile's `job_env`, then the
+project's `[jobs] env` (which wins per variable). `{cache}` in a value is
+the project's cache directory, `<git-common-dir>/atelier/cache` (shared by
+every workspace, never synced, safe to delete). A variable already set in
+atelier's environment is left out: the environment wins. They are resolved
+when the job is created, stored in `job.json` (`env`), and given to the
+gates and, when its harness is not sandboxed, to the agent. A sandboxed
+worker doesn't get them, because only its profile knows what the sandbox
+can reach; its profile's `env` can set them. The rust stack sets
+`CARGO_TARGET_DIR = "{cache}/cargo-target"`, so jobs share one build
+directory instead of each starting cold; concurrent jobs then wait on
+cargo's lock rather than building twice.
 
 ### `[jobs]` in `.atelier/project.toml`
 
@@ -455,6 +500,7 @@ harness = "claude-code-default"           # default --harness, before the user c
 base = "main"                             # default --base
 workspaces = "../{repo}-ws/{job_id}"      # workspace path, relative to the repo root;
                                           # a profile's sandbox.workspace_root wins
+env = { CARGO_TARGET_DIR = "{cache}/t" }  # job variables, over the stack's job_env
 ```
 
 All optional. `atelier init` never writes this table.
@@ -495,7 +541,10 @@ error, in three areas:
    others (git, mise itself, ledger, issues, gates) are reported with
    their install hint. `--no-install` only reports.
 2. **config**: applies `--machine-id`, `--harness` and `--model` to the
-   user config and writes it if anything changed; then reports its values
+   user config, records the tool directories (the directory of every tool
+   of `templates/tools.toml` that resolves, then mise's shims and cargo's
+   bin directories if they exist) as `tool_dirs`, and writes it if
+   anything changed; then reports its values
    as `doctor` does. An unknown `--harness` or a `--model` without any
    harness is an error and writes nothing. atelier never picks a machine
    id or a harness: a missing one is a warning with the command (the
@@ -511,6 +560,7 @@ belongs to the machine, not to a project:
 
 ```toml
 machine_id = "desk"                  # init's --machine-id default
+tool_dirs = ["C:/Users/me/AppData/Local/mise/shims"]  # written by setup: searched after PATH
 [jobs]
 harness = "claude-code-default"      # run's --harness default, after project.toml's
 model = "sonnet"                     # run's --model default, with that harness only

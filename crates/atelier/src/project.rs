@@ -1,6 +1,7 @@
 //! `.atelier/project.toml` (committed): which stack and profile a project
 //! was set up with. Paths of the other files atelier keeps in `.atelier/`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -38,6 +39,9 @@ pub struct JobsConfig {
     /// Workspace path, relative to the repository root; placeholders
     /// `{repo}` (the root's directory name) and `{job_id}`.
     pub workspaces: Option<String>,
+    /// Variables for jobs; override the stack profile's `job_env`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,10 @@ impl ProjectToml {
     pub fn parse(text: &str) -> Result<ProjectToml> {
         let p: ProjectToml = toml_edit::de::from_str(text)
             .map_err(|e| Error::Environment(format!("{PROJECT}: {e}")))?;
+        if let Some(j) = &p.jobs {
+            crate::jobs::check_env(&j.env)
+                .map_err(|m| Error::Environment(format!("{PROJECT}: [jobs] env: {m}")))?;
+        }
         if p.version != 1 {
             return Err(Error::Environment(format!(
                 "{PROJECT}: unsupported version {}; this atelier understands version 1",
@@ -142,6 +150,19 @@ mod tests {
         assert_eq!(jobs.harness.as_deref(), Some("fake"));
         assert_eq!(jobs.base.as_deref(), Some("trunk"));
         assert!(jobs.workspaces.is_none());
+        let env = ProjectToml::parse(&format!(
+            "{}\n[jobs]\nenv = {{ CARGO_TARGET_DIR = \"{{cache}}/t\" }}\n",
+            p.to_toml()
+        ))
+        .unwrap();
+        assert_eq!(env.jobs.unwrap().env["CARGO_TARGET_DIR"], "{cache}/t");
+        assert!(
+            ProjectToml::parse(&format!(
+                "{}\n[jobs]\nenv = {{ X = \"{{repo}}\" }}\n",
+                p.to_toml()
+            ))
+            .is_err()
+        );
         assert!(ProjectToml::parse(&format!("{}\n[jobs]\nbogus = 1\n", p.to_toml())).is_err());
         let extra = format!(
             "{}colour = 1\n",

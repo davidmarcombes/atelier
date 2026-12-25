@@ -175,6 +175,33 @@ impl Runtime {
         })
     }
 
+    /// `<git-common-dir>/atelier/cache`: build caches shared by the
+    /// project's jobs (`{cache}` in job variables). Never synced; safe to
+    /// delete.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.dir
+            .parent()
+            .map_or_else(|| self.dir.join("cache"), |a| a.join("cache"))
+    }
+
+    /// Whether this is the first time notice `key` (a file name) is shown
+    /// for this project: true once, then false while the runtime directory
+    /// lasts. Problems count as a first time, so a notice isn't lost.
+    pub fn first_notice(&self, key: &str) -> bool {
+        let dir = self.dir.join("notices");
+        if fs::create_dir_all(&dir).is_err() {
+            return true;
+        }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(key))
+        {
+            Ok(_) => true,
+            Err(e) => e.kind() != io::ErrorKind::AlreadyExists,
+        }
+    }
+
     pub fn jobs_dir(&self) -> PathBuf {
         self.dir.join("jobs")
     }
@@ -537,6 +564,7 @@ mod tests {
             argv: &argv,
             env: &[("ATELIER_TEST_CHILD".to_owned(), "1".to_owned())],
             env_remove: &[],
+            env_keep: &[],
             stdin: None,
             stdout: &log,
             stderr: &log,
@@ -579,6 +607,7 @@ mod tests {
             model: "m-1".into(),
             base: None,
             workspace: format!("/w/{id}"),
+            env: std::collections::BTreeMap::new(),
             pid: Some(1),
             agent_pid: None,
             created: now,

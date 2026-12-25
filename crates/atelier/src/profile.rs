@@ -36,6 +36,11 @@ pub struct Meta {
     pub tools: Vec<String>,
     /// Lines to add to `.gitignore`.
     pub gitignore: Vec<String>,
+    /// Variables for the project's jobs (gates, unsandboxed agents), such
+    /// as a build cache shared by every job; `{cache}` is the project's
+    /// cache directory. The project's `[jobs] env` overrides them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub job_env: BTreeMap<String, String>,
 }
 
 /// Where a profile came from.
@@ -152,6 +157,7 @@ pub fn parse(dir_name: &str, files: &BTreeMap<String, String>, source: Source) -
             return Err(bad(format!("tool `{t}` is not pinned in mise.toml")));
         }
     }
+    crate::jobs::check_env(&meta.job_env).map_err(|m| bad(format!("job_env: {m}")))?;
     if meta
         .gitignore
         .iter()
@@ -255,17 +261,20 @@ pub fn user_dir() -> Option<PathBuf> {
 /// `$XDG_CONFIG_HOME/atelier`, else `~/.config/atelier` (`HOME`, or
 /// `USERPROFILE` on Windows), on every OS.
 pub fn config_dir() -> Option<PathBuf> {
-    let var = |v: &str| {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|x| !x.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".config")))?;
+    Some(config.join("atelier"))
+}
+
+/// The user's home directory: `HOME`, else `USERPROFILE` (Windows).
+pub fn home_dir() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"].iter().find_map(|v| {
         std::env::var_os(v)
             .filter(|x| !x.is_empty())
             .map(PathBuf::from)
-    };
-    let config = var("XDG_CONFIG_HOME").or_else(|| {
-        var("HOME")
-            .or_else(|| var("USERPROFILE"))
-            .map(|h| h.join(".config"))
-    })?;
-    Some(config.join("atelier"))
+    })
 }
 
 /// Every available profile: built-ins, then user profiles replacing

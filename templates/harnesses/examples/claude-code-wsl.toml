@@ -33,7 +33,8 @@ stdin = "{prompt_file}"
 # On Windows: the \\wsl$ path.
 cwd = "{workspace}"
 env = { WSLENV = "ANTHROPIC_API_KEY" }
-env_remove = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_AGENT_SDK_*", "CLAUDE_PID", "CLAUDE_EFFORT"]
+env_remove = ["CLAUDE*", "ANTHROPIC*", "MCP_CONNECTION_NONBLOCKING"]
+env_keep = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"]
 timeout_s = 3600
 default_model = "sonnet"
 usage = "claude-code-json"

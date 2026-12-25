@@ -136,6 +136,9 @@ impl Env {
             .env("JJ_USER", "Test")
             .env("JJ_EMAIL", "test@example.invalid")
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
+            // jj keeps a repository's config under the user's config
+            // directory (`APPDATA` on Windows, `XDG_CONFIG_HOME` elsewhere).
+            .env("APPDATA", self.root.join("appdata"))
             .env("ATELIER_LEDGER", sibling("ledger"))
             .env("ATELIER_ISSUES", sibling("issues"))
             .env("ATELIER_GATES", sibling("gates"))
@@ -350,6 +353,8 @@ fn setup_then_init_uses_the_saved_machine_id() {
     let config = env.root.join("xdg").join("atelier").join("config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("machine_id = \"from-setup\""), "{text}");
+    // Where it found the tools, for shells whose PATH lacks them.
+    assert!(text.contains("tool_dirs = ["), "{text}");
     assert!(text.contains("harness = \"claude-code-default\""), "{text}");
     let checks = out["checks"].as_array().unwrap();
     let detail = |name: &str| {
@@ -468,6 +473,89 @@ fn init_twice_is_a_no_op() {
     assert!(env.changed(&dir, "@").is_empty());
     let log_after = std::fs::read_to_string(dir.join(".atelier/init.log")).unwrap();
     assert_eq!(log_before, log_after);
+}
+
+/// `init` gives jj the git identity when jj has none, and a size limit for
+/// new files; the setup change is authored by that identity; a second run
+/// changes nothing.
+#[test]
+fn init_copies_the_git_identity_to_jj() {
+    let Some(env) = setup("jj-identity", &core_and(&[])) else {
+        return;
+    };
+    std::fs::write(
+        env.root.join("gitconfig"),
+        "[user]\n\tname = Git Person\n\temail = git@example.invalid\n",
+    )
+    .unwrap();
+    let dir = env.root.join("proj");
+    let init = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_atelier"));
+        env.env(&mut cmd);
+        let out = cmd
+            .env_remove("JJ_USER")
+            .env_remove("JJ_EMAIL")
+            .args(["--json", "init", "--repo", dir.to_str().unwrap()])
+            .args(["--machine-id", MACHINE, "--stack", "none"])
+            .current_dir(env.cwd())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_str::<Value>(&text).unwrap()["init"].clone()
+    };
+    let plan = init();
+    for id in [
+        "jj user.name",
+        "jj user.email",
+        "jj snapshot.max-new-file-size",
+    ] {
+        assert_eq!(step(&plan, id)["status"], "applied", "{id}: {plan:#}");
+    }
+    let repo_config = env.tool(
+        "jj",
+        &dir,
+        &["config", "list", "--repo", "--include-overridden"],
+    );
+    assert!(
+        repo_config.contains("name = \"Git Person\""),
+        "{repo_config}"
+    );
+    assert!(
+        repo_config.contains("email = \"git@example.invalid\""),
+        "{repo_config}"
+    );
+    assert!(
+        repo_config.contains("max-new-file-size = \"10MiB\""),
+        "{repo_config}"
+    );
+    let mut cmd = Command::new(program("jj"));
+    env.env(&mut cmd);
+    let out = cmd
+        .env_remove("JJ_USER")
+        .env_remove("JJ_EMAIL")
+        .args(["log", "--no-graph", "-r", "@-", "-T", "author.email()"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "git@example.invalid");
+
+    let again = init();
+    for id in [
+        "jj user.name",
+        "jj user.email",
+        "jj snapshot.max-new-file-size",
+    ] {
+        assert_eq!(
+            step(&again, id)["status"],
+            "already-done",
+            "{id}: {again:#}"
+        );
+    }
 }
 
 #[test]

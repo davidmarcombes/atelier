@@ -12,7 +12,9 @@
 //!   `$FAKE_AGENT_PIDS`, then sleep `$FAKE_AGENT_SLEEP` seconds (default
 //!   300) before editing.
 //!
-//! It prints a result line in the `claude-code-json` shape on stdout.
+//! It prints a result line in the `claude-code-json` shape on stdout, and on
+//! stderr its arguments and the variables named in `$FAKE_AGENT_SHOW`
+//! (comma-separated), as `fake agent: NAME=value` or `NAME unset`.
 
 use std::io::Read as _;
 use std::time::Duration;
@@ -41,6 +43,17 @@ fn main() {
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
     eprintln!("fake agent: job {job}, prompt of {} bytes", prompt.len());
+    eprintln!("fake agent: args {args:?}");
+    for name in std::env::var("FAKE_AGENT_SHOW")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|n| !n.is_empty())
+    {
+        match std::env::var(name) {
+            Ok(v) => eprintln!("fake agent: {name}={v}"),
+            Err(_) => eprintln!("fake agent: {name} unset"),
+        }
+    }
     let mode = std::env::var("FAKE_AGENT_MODE").unwrap_or_else(|_| "edit".into());
     match mode.as_str() {
         "nochange" => {}

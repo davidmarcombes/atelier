@@ -368,12 +368,13 @@ fn log_marker(path: &Path, line: &str) {
 
 fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>, Stop> {
     let h = ctx.harness;
+    // On every job, in the event log; on the terminal, `run` says it once
+    // per project (`atelier doctor` keeps listing it).
     if !h.sandboxed() {
         let msg = format!(
             "worker is NOT sandboxed: harness `{}` has an empty sandbox.wrap",
             h.name
         );
-        (ctx.progress)("unsandboxed", &msg);
         event(
             ctx.rt,
             found,
@@ -396,14 +397,16 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
         job_id: job.id.clone(),
     };
     let inv = h.invocation(&vars).map_err(fail)?;
+    let env = agent_env(job, h, &inv.env);
     let log = ctx.rt.file(&job.id, "out.log");
     log_marker(&log, &format!("agent: {}", exec::display(&inv.argv)));
     let start = Instant::now();
     let mut child = exec::spawn_supervised(&Spawn {
         dir: &inv.cwd,
         argv: &inv.argv,
-        env: &inv.env,
+        env: &env,
         env_remove: &inv.env_remove,
+        env_keep: &inv.env_keep,
         stdin: inv.stdin.as_deref(),
         stdout: &log,
         stderr: &log,
@@ -444,6 +447,23 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
         Ended::TimedOut => Err(fail(format!("agent timed out after {}s", h.timeout_s))),
         Ended::Cancelled => Err(Stop::Cancelled),
     }
+}
+
+/// The agent's extra variables: the job's (a shared build cache) unless the
+/// worker is sandboxed, since only its profile knows what a sandbox can
+/// reach; then the profile's own `env`, which wins.
+fn agent_env(job: &Job, h: &Harness, profile: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = if h.sandboxed() {
+        Vec::new()
+    } else {
+        job.env
+            .iter()
+            .filter(|(k, _)| !profile.iter().any(|(p, _)| p == *k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    env.extend(profile.iter().cloned());
+    env
 }
 
 fn snapshot(ctx: &Ctx<'_>, job: &Job, found: &mut Found) -> Result<Option<Stop>, Stop> {
@@ -600,11 +620,13 @@ fn gating(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop
     }
     argv.extend(["--format".to_owned(), "json".to_owned()]);
     log_marker(&log, &format!("gates: {}", exec::display(&argv)));
+    let env: Vec<(String, String)> = job.env.clone().into_iter().collect();
     let mut child = exec::spawn_supervised(&Spawn {
         dir: &ctx.rt.root,
         argv: &argv,
-        env: &[],
+        env: &env,
         env_remove: &[],
+        env_keep: &[],
         stdin: None,
         stdout: &report_path,
         stderr: &log,

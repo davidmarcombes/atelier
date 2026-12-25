@@ -183,6 +183,19 @@ pub enum IssuesState {
     Problem(String, String),
 }
 
+/// jj's size limit for new files that `init` sets when none is: jj's own
+/// default, 1MiB, leaves data files (a 6 MB gazetteer) untracked.
+pub const MAX_NEW_FILE_SIZE: &str = "10MiB";
+
+/// jj settings `init` sets in the repository's config when jj has none
+/// (any config level counts). `None` means unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JjConfig {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub max_new_file_size: Option<String>,
+}
+
 /// Whether the base bookmark holds the setup (`.atelier/project.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseState {
@@ -210,6 +223,9 @@ pub struct State {
     pub issues: Option<IssuesState>,
     /// `None`: no jj repository yet.
     pub base: Option<BaseState>,
+    /// jj's identity and snapshot limit, as jj sees them from the project
+    /// (the user's settings when there is no jj repository yet).
+    pub jj: JjConfig,
 }
 
 /// The fixed inputs of [`build`].
@@ -430,6 +446,54 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
         }
     }
 
+    // 4b. jj's identity, from git's, and its size limit for new files, in
+    //     the repository's jj config, unless jj already has them.
+    let git = ctx.git_identity.as_ref();
+    for (key, have, from_git) in [
+        ("user.name", &state.jj.name, git.map(|g| &g.0)),
+        ("user.email", &state.jj.email, git.map(|g| &g.1)),
+    ] {
+        let id = format!("jj {key}");
+        match (have, from_git) {
+            (Some(v), _) => steps.push(Step::new(id, Status::AlreadyDone, format!("`{v}`"))),
+            (None, Some(g)) => steps.push(Step::todo(
+                id,
+                format!("`{g}` (from git config), in this repository's jj config"),
+                Action::Run(exec::argv(&["jj", "config", "set", "--repo", key, g])),
+            )),
+            (None, None) => {
+                let msg = format!(
+                    "jj has no {key} and git has none to copy, so commits have no author; \
+                     fix: jj config set --user {key} <value>"
+                );
+                warnings.push(format!("{id}: {msg}"));
+                steps.push(Step::new(id, Status::Warning, msg));
+            }
+        }
+    }
+    match &state.jj.max_new_file_size {
+        Some(v) => steps.push(Step::new(
+            "jj snapshot.max-new-file-size",
+            Status::AlreadyDone,
+            format!("`{v}`"),
+        )),
+        None => steps.push(Step::todo(
+            "jj snapshot.max-new-file-size",
+            format!(
+                "`{MAX_NEW_FILE_SIZE}` in this repository's jj config (jj's default, 1MiB, \
+                 leaves larger new files untracked)"
+            ),
+            Action::Run(exec::argv(&[
+                "jj",
+                "config",
+                "set",
+                "--repo",
+                "snapshot.max-new-file-size",
+                MAX_NEW_FILE_SIZE,
+            ])),
+        )),
+    }
+
     // 5. .gitignore.
     let wanted: Vec<String> = templates::ATELIER_GITIGNORE
         .iter()
@@ -639,6 +703,25 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
     Ok((steps, warnings, sidecars))
 }
 
+/// [`inspect`] if `dir` exists, and jj's settings either way.
+fn look(dir: &Path, exists: bool, paths: &[String], base: &str, runner: &Runner) -> State {
+    let mut state = if exists {
+        inspect(dir, paths, base, runner)
+    } else {
+        State::default()
+    };
+    // Outside a jj repository, ask from the temp directory: the current
+    // one may be inside another repository, whose settings don't carry
+    // over to the new one.
+    let jj_dir = if state.has_jj {
+        dir.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    state.jj = jj_config(&jj_dir, runner);
+    state
+}
+
 /// Read-only look at the directory and the tools' view of it.
 fn inspect(dir: &Path, paths: &[String], base: &str, runner: &Runner) -> State {
     let mut state = State {
@@ -720,7 +803,7 @@ fn issues_state(dir: &Path) -> IssuesState {
 
 /// Does the repository hold git-bug identities (a clone)?
 fn has_identities(dir: &Path) -> bool {
-    issues::gitbug::GitBug::with_program(dir, Some(exec::program("git-bug")))
+    issues::gitbug::GitBug::with_program(dir, Some(exec::program_path("git-bug")))
         .identities()
         .is_ok_and(|ids| !ids.is_empty())
 }
@@ -733,6 +816,35 @@ fn base_bookmark(dir: &Path) -> String {
         .and_then(|p| p.jobs)
         .and_then(|j| j.base)
         .unwrap_or_else(|| crate::jobs::DEFAULT_BASE.to_owned())
+}
+
+/// jj's identity and new-file size limit as jj sees them from `dir` (all
+/// config levels, the environment included). `snapshot.max-new-file-size`
+/// counts only when some config sets it: `jj config get` would report
+/// jj's default.
+fn jj_config(dir: &Path, runner: &Runner) -> JjConfig {
+    let jj = |args: &[&str]| {
+        let mut argv = exec::argv(&["jj", "--ignore-working-copy", "config"]);
+        argv.extend(args.iter().map(|a| (*a).to_owned()));
+        runner
+            .probe(dir, &argv)
+            .ok()
+            .filter(exec::Outcome::success)
+            .map(|o| o.stdout.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    JjConfig {
+        name: jj(&["get", "user.name"]),
+        email: jj(&["get", "user.email"]),
+        // `snapshot.max-new-file-size = "10MiB"`
+        max_new_file_size: jj(&["list", "snapshot.max-new-file-size"]).map(|line| {
+            line.split_once('=')
+                .map_or(line.as_str(), |(_, v)| v)
+                .trim()
+                .trim_matches('"')
+                .to_owned()
+        }),
+    }
 }
 
 /// git's `user.name` and `user.email`, as seen from `dir`.
@@ -869,11 +981,7 @@ pub fn prepare(
         paths.push(sidecar(p));
     }
     let base = base_bookmark(dir);
-    let state = if exists {
-        inspect(dir, &paths, &base, runner)
-    } else {
-        State::default()
-    };
+    let state = look(dir, exists, &paths, &base, runner);
     let ctx = Ctx {
         mode,
         profile,
@@ -1336,6 +1444,9 @@ mod tests {
                 "mise install",
                 "stack init",
                 "version control",
+                "jj user.name",
+                "jj user.email",
+                "jj snapshot.max-new-file-size",
                 ".gitignore",
                 ".gitattributes",
                 "ledger",
@@ -1439,6 +1550,11 @@ mod tests {
             ledger: Some(LedgerState::Ready("m1".into())),
             issues: Some(IssuesState::Ready("Me (abc1234)".into())),
             base: Some(BaseState::WithSetup),
+            jj: JjConfig {
+                name: Some("Me".into()),
+                email: Some("me@example.invalid".into()),
+                max_new_file_size: Some("1MiB".into()),
+            },
             ..State::default()
         };
         for (p, content) in &c.outputs {
@@ -1537,6 +1653,68 @@ mod tests {
             s.detail.contains("git config --global user.name"),
             "{}",
             s.detail
+        );
+    }
+
+    #[test]
+    fn jj_gets_git_identity_and_a_file_size_limit_unless_set() {
+        let profiles = Profiles::load(None).unwrap();
+        let none = profiles.get("none").unwrap();
+        let mut c = ctx(Mode::Adopt, none);
+        let state = State {
+            has_jj: true,
+            has_git: true,
+            ..State::default()
+        };
+        let (steps, warnings, _) = build(&state, &c).unwrap();
+        assert_eq!(
+            command(&steps, "jj user.name").as_deref(),
+            Some("jj config set --repo user.name Me")
+        );
+        assert_eq!(
+            command(&steps, "jj user.email").as_deref(),
+            Some("jj config set --repo user.email me@example.invalid")
+        );
+        assert_eq!(
+            command(&steps, "jj snapshot.max-new-file-size").as_deref(),
+            Some("jj config set --repo snapshot.max-new-file-size 10MiB")
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // Set anywhere (the user's config, the environment): left alone.
+        let set = State {
+            jj: JjConfig {
+                name: Some("Other".into()),
+                email: Some("o@example.invalid".into()),
+                max_new_file_size: Some("2MiB".into()),
+            },
+            ..state.clone()
+        };
+        let (steps, _, _) = build(&set, &c).unwrap();
+        let done = ids(&steps, Status::AlreadyDone);
+        for id in [
+            "jj user.name",
+            "jj user.email",
+            "jj snapshot.max-new-file-size",
+        ] {
+            assert!(done.contains(&id.to_owned()), "{id}: {done:?}");
+        }
+
+        // Nothing to copy: a warning with the fix.
+        c.git_identity = None;
+        let (steps, warnings, _) = build(&state, &c).unwrap();
+        assert_eq!(
+            ids(&steps, Status::Warning)
+                .into_iter()
+                .filter(|i| i.starts_with("jj "))
+                .collect::<Vec<_>>(),
+            ["jj user.name", "jj user.email"]
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("jj config set --user user.email")),
+            "{warnings:?}"
         );
     }
 

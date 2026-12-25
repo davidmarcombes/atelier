@@ -4,3 +4,6 @@ init = ["cargo", "init", "--vcs", "none"]
 detect = ["Cargo.toml"]
 tools = ["gitleaks"]
 gitignore = ["/target"]
+# Jobs share one build directory per project, outside their workspaces, so
+# a job isn't a cold build. An already-set CARGO_TARGET_DIR wins.
+job_env = { CARGO_TARGET_DIR = "{cache}/cargo-target" }

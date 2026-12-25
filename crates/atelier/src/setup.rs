@@ -38,7 +38,9 @@ pub fn run(req: &Request, tools: &[Tool], runner: &mut Runner, dir: &Path) -> Re
         checks.push(tool(t, req, mise_ok, runner, dir));
     }
     let harnesses = Harnesses::load(None, harness::user_dir().as_deref());
-    let (path, cfg, config_checks) = write_config(req, harnesses.as_ref().ok());
+    let mut req = req.clone();
+    req.changes.tool_dirs = Some(found_dirs(tools));
+    let (path, cfg, config_checks) = write_config(&req, harnesses.as_ref().ok());
     checks.extend(config_checks);
     match (&harnesses, cfg) {
         (Err(e), _) => checks.push(
@@ -55,6 +57,25 @@ pub fn run(req: &Request, tools: &[Tool], runner: &mut Runner, dir: &Path) -> Re
         config: path,
         checks,
     }
+}
+
+/// Where the tools are, for `tool_dirs`: the directory of every tool that
+/// resolves now, then mise's shims and cargo's bin directories if they
+/// exist; `/`-separated, without duplicates.
+fn found_dirs(tools: &[Tool]) -> Vec<String> {
+    let resolved = tools
+        .iter()
+        .filter_map(|t| exec::resolve(t.program()).ok())
+        .filter_map(|p| p.parent().map(Path::to_path_buf));
+    let defaults = exec::default_tool_dirs().into_iter().filter(|d| d.is_dir());
+    let mut out: Vec<String> = Vec::new();
+    for d in resolved.chain(defaults) {
+        let s = d.display().to_string().replace('\\', "/");
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// One required tool: fine as it is, installed now with mise, or what to

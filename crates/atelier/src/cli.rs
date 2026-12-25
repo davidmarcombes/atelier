@@ -664,11 +664,14 @@ impl Cli {
             Err(e) => return Outcome::err(e),
         };
         let mut warnings = Vec::new();
-        if !harness.sandboxed() {
+        // Once per project and harness: every job logs it as an event, and
+        // `atelier doctor` lists unsandboxed harnesses.
+        if !harness.sandboxed() && rt.first_notice(&format!("unsandboxed-{}", harness.name)) {
             warnings.push((
                 "unsandboxed",
                 format!(
-                    "worker is NOT sandboxed: harness `{}` has an empty sandbox.wrap",
+                    "worker is NOT sandboxed: harness `{}` has an empty sandbox.wrap \
+                     (shown once for this project; `atelier doctor` lists it)",
                     harness.name
                 ),
             ));
@@ -693,7 +696,6 @@ impl Cli {
                 code: 0,
             });
         }
-        // The unsandboxed warning is printed as the agent starts.
         let progress = move |class: &str, msg: &str| match format {
             Format::Human if class == "stage" => eprintln!("atelier: [{msg}]"),
             Format::Human => eprintln!("atelier: WARNING: {msg}"),
@@ -702,6 +704,9 @@ impl Cli {
             }
             _ => {}
         };
+        for (class, w) in &warnings {
+            progress(class, w);
+        }
         match crate::jobs::execute(&rt, &harness, &mut job, &progress) {
             Ok(r) => {
                 let mut out = result_output(&r);
@@ -767,6 +772,7 @@ impl Cli {
         let req = crate::setup::Request {
             changes: crate::config::Changes {
                 machine_id: a.machine_id.clone(),
+                tool_dirs: None,
                 harness: a.harness.clone(),
                 model: a.model.clone(),
             },

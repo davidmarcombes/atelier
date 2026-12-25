@@ -32,7 +32,8 @@ argv = ["claude", "-p", "--model", "{model}", "--output-format", "json",
 stdin = "{prompt_file}"        # optional: file fed to stdin (default /dev/null)
 cwd = "{workspace}"            # optional; this is the default
 env = { }                      # extra variables; never put secrets here
-env_remove = ["CLAUDECODE", "CLAUDE_CODE_*"]   # optional; trailing * = prefix
+env_remove = ["CLAUDE*", "ANTHROPIC*"]   # optional; trailing * = prefix
+env_keep = ["CLAUDE_CONFIG_DIR"]         # optional: exceptions to env_remove
 timeout_s = 3600               # > 0
 default_model = "sonnet"       # used without --model
 usage = "claude-code-json"     # a parser id below, or "none"
@@ -40,10 +41,21 @@ sandbox = { wrap = [] }        # argv prefix, e.g. ["bwrap", …, "--"]; require
 ```
 
 - Unknown keys are errors. `version_cmd` and `argv` must name a program.
+- The agent's environment is atelier's, minus every inherited variable an
+  `env_remove` pattern matches and no `env_keep` pattern does, plus the
+  job variables when the worker isn't sandboxed (`atelier-spec.md` §8,
+  "Job environment"), plus `env`, which wins. The built-in Claude Code
+  profile removes `CLAUDE*`, `ANTHROPIC*` and `MCP_CONNECTION_NONBLOCKING`
+  and keeps `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH`, so a job
+  started from inside a Claude Code session doesn't join it [0044]. Who
+  configures Claude Code through `ANTHROPIC_*` variables (an API key,
+  Bedrock, Vertex, a proxy) copies the profile and lists them in
+  `env_keep`.
 - `sandbox` is required, so "not sandboxed" is always a written choice. An
-  empty `wrap` makes every run print `worker is NOT sandboxed`, on stderr
-  (`warning<TAB>unsandboxed<TAB>…` in compact) and as an event; `status`
-  repeats it while such a job runs.
+  empty `wrap` makes `run` print `worker is NOT sandboxed` on stderr
+  (`warning<TAB>unsandboxed<TAB>…` in compact) the first time the profile
+  runs in a project, and every job record it as an event; `status`
+  repeats it while such a job runs, and `doctor` reports it [0044].
 - `argv[0]` (and `version_cmd[0]`) may be overridden with
   `ATELIER_<NAME>` like every tool atelier runs.
 

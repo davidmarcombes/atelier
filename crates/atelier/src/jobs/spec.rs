@@ -2,6 +2,8 @@
 //! [`Job`]), its outcome (`result.json`, [`JobResult`]) and the runtime
 //! events (docs/runtime-spec.md). Pure data; no I/O.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -167,6 +169,10 @@ pub struct Job {
     pub base: Option<String>,
     /// Absolute workspace path.
     pub workspace: String,
+    /// Variables the job adds for its gates, and for an unsandboxed agent:
+    /// the stack's `job_env` and the project's `[jobs] env`, resolved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// The process running the job (`atelier run` or `__job-exec`).
     pub pid: Option<u32>,
     /// The agent's process (and, on unix, process group) while it runs.

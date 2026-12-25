@@ -22,6 +22,10 @@ const HEADER: &str = "\
 pub struct UserConfig {
     /// This machine's ledger id, used by `atelier init`.
     pub machine_id: Option<String>,
+    /// Directories where `atelier setup` found or installed the tools,
+    /// searched after `PATH` (see [`crate::exec::tool_dirs`]).
+    #[serde(default)]
+    pub tool_dirs: Vec<String>,
     #[serde(default)]
     pub jobs: UserJobs,
 }
@@ -79,6 +83,8 @@ pub fn read() -> Result<UserConfig> {
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
     pub machine_id: Option<String>,
+    /// Replaces `tool_dirs` when it differs.
+    pub tool_dirs: Option<Vec<String>>,
     pub harness: Option<String>,
     pub model: Option<String>,
 }
@@ -96,6 +102,21 @@ pub fn apply(text: Option<&str>, changes: &Changes) -> Result<Option<String>> {
     {
         doc["machine_id"] = toml_edit::value(m.as_str());
         dirty = true;
+    }
+    if let Some(dirs) = &changes.tool_dirs {
+        let current: Option<Vec<&str>> = doc
+            .get("tool_dirs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect());
+        if current.as_deref() != Some(&dirs.iter().map(String::as_str).collect::<Vec<_>>()[..]) {
+            let mut array = toml_edit::Array::new();
+            for d in dirs {
+                array.push(d.as_str());
+            }
+            // Top-level keys go before the first table.
+            doc.insert("tool_dirs", toml_edit::value(array));
+            dirty = true;
+        }
     }
     for (key, value) in [("harness", &changes.harness), ("model", &changes.model)] {
         let Some(v) = value else { continue };
@@ -141,6 +162,7 @@ mod tests {
     fn changes(m: Option<&str>, h: Option<&str>, model: Option<&str>) -> Changes {
         Changes {
             machine_id: m.map(str::to_owned),
+            tool_dirs: None,
             harness: h.map(str::to_owned),
             model: model.map(str::to_owned),
         }
@@ -192,6 +214,18 @@ mod tests {
         assert!(after.contains("machine_id = \"desk\" # here"), "{after}");
         let c = parse(Path::new("c"), &after).unwrap();
         assert_eq!(c.model_for("a"), Some("opus"));
+    }
+
+    #[test]
+    fn tool_dirs_are_written_once_and_read_back() {
+        let mut c = changes(None, None, None);
+        c.tool_dirs = Some(vec!["C:/mise/shims".into(), "/home/me/.cargo/bin".into()]);
+        let before = "machine_id = \"desk\"\n[jobs]\nharness = \"a\"\n";
+        let after = apply(Some(before), &c).unwrap().unwrap();
+        let parsed = parse(Path::new("c"), &after).unwrap();
+        assert_eq!(parsed.tool_dirs, ["C:/mise/shims", "/home/me/.cargo/bin"]);
+        assert_eq!(parsed.jobs.harness.as_deref(), Some("a"), "{after}");
+        assert_eq!(apply(Some(&after), &c).unwrap(), None, "unchanged");
     }
 
     #[test]

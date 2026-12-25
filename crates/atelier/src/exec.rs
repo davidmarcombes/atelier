@@ -14,6 +14,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 
@@ -66,20 +67,101 @@ pub fn program(name: &str) -> OsString {
         .unwrap_or_else(|| name.into())
 }
 
+/// Directories atelier also looks in for tools, after `PATH`: those
+/// `atelier setup` recorded (`tool_dirs` in the user config), then mise's
+/// shims directory and cargo's bin directory, where the installers put
+/// tools. Existing directories only. A shell opened before `setup` changed
+/// the user's `PATH` still finds them this way (docs/atelier-spec.md,
+/// "setup").
+pub fn tool_dirs() -> &'static [PathBuf] {
+    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let recorded: Vec<PathBuf> = crate::config::read().map_or_else(
+            |_| Vec::new(),
+            |c| c.tool_dirs.iter().map(PathBuf::from).collect(),
+        );
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for d in [recorded, default_tool_dirs()].concat() {
+            if d.is_dir() && !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        dirs
+    })
+}
+
+/// mise's shims directory and cargo's bin directory, as their tools
+/// define them (whether or not they exist).
+pub fn default_tool_dirs() -> Vec<PathBuf> {
+    let var = |v: &str| {
+        std::env::var_os(v)
+            .filter(|x| !x.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = crate::profile::home_dir();
+    let mise_data = var("MISE_DATA_DIR").or_else(|| {
+        if cfg!(windows) {
+            var("LOCALAPPDATA").map(|d| d.join("mise"))
+        } else {
+            var("XDG_DATA_HOME")
+                .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")))
+                .map(|d| d.join("mise"))
+        }
+    });
+    let cargo_home = var("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo")));
+    [
+        mise_data.map(|d| d.join("shims")),
+        cargo_home.map(|d| d.join("bin")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// `PATH` for a child process: this process's `PATH` followed by the
+/// [`tool_dirs`] it lacks; `None` when it lacks none.
+pub fn child_path() -> Option<OsString> {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&current).collect();
+    let missing: Vec<PathBuf> = tool_dirs()
+        .iter()
+        .filter(|d| !dirs.contains(d))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    dirs.extend(missing);
+    std::env::join_paths(dirs).ok()
+}
+
 /// The file to run for a logical tool name: [`program`], then looked up
 /// with `which` (on `PATH` for a bare name, honouring `PATHEXT` on Windows,
-/// so `npm` finds `npm.cmd`). Never a bare name passed to the OS.
+/// so `npm` finds `npm.cmd`), then for a bare name in [`tool_dirs`]. Never
+/// a bare name passed to the OS.
 ///
 /// # Errors
 /// `NotFound`, naming the program and where it was looked for.
 pub fn resolve(name: &str) -> io::Result<PathBuf> {
     let wanted = program(name);
-    which::which(&wanted).map_err(|e| {
+    let found = which::which(&wanted).or_else(|e| {
+        if wanted != name || tool_dirs().is_empty() {
+            return Err(e);
+        }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        which::which_in(&wanted, std::env::join_paths(tool_dirs()).ok(), cwd).map_err(|_| e)
+    });
+    found.map_err(|e| {
         let var = format!("ATELIER_{}", name.to_ascii_uppercase().replace('-', "_"));
         io::Error::new(
             io::ErrorKind::NotFound,
             if wanted == name {
-                format!("`{name}` not found on PATH ({e}); install it or set {var}")
+                format!(
+                    "`{name}` not found on PATH ({e}) or in {}; install it (`atelier setup` \
+                     installs atelier's tools) or set {var}. Installed it already? Open a \
+                     new terminal, or run `atelier setup` from one",
+                    shown_dirs()
+                )
             } else {
                 format!(
                     "`{name}` not found at {} ({e})",
@@ -90,13 +172,43 @@ pub fn resolve(name: &str) -> io::Result<PathBuf> {
     })
 }
 
-/// A `Command` for `argv`, its program resolved by [`resolve`].
+fn shown_dirs() -> String {
+    let dirs = tool_dirs();
+    if dirs.is_empty() {
+        return "atelier's tool directories (none exist)".to_owned();
+    }
+    dirs.iter()
+        .map(|d| d.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether `path`'s directory is on this process's `PATH` (rather than
+/// found through [`tool_dirs`]).
+pub fn on_path(path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == dir))
+}
+
+/// [`resolve`]'s file as a program for a library that spawns it itself
+/// (git-bug for `issues`), else [`program`] so its own error names it.
+pub fn program_path(name: &str) -> OsString {
+    resolve(name).map_or_else(|_| program(name), PathBuf::into_os_string)
+}
+
+/// A `Command` for `argv`, its program resolved by [`resolve`], with
+/// [`child_path`] as its `PATH` so its own children find the tools too.
 pub fn command(argv: &[String]) -> io::Result<Command> {
     let Some((name, rest)) = argv.split_first() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
     };
     let mut cmd = Command::new(resolve(name)?);
     cmd.args(rest);
+    if let Some(path) = child_path() {
+        cmd.env("PATH", path);
+    }
     Ok(cmd)
 }
 
@@ -247,6 +359,8 @@ pub struct Spawn<'a> {
     pub env: &'a [(String, String)],
     /// Variables to remove: `NAME`, or `PREFIX*` for every name with that prefix.
     pub env_remove: &'a [String],
+    /// Exceptions to `env_remove`, in the same form.
+    pub env_keep: &'a [String],
     /// File fed to stdin; `None` is the null device.
     pub stdin: Option<&'a Path>,
     /// Appended to. `stdout` and `stderr` may be the same file.
@@ -276,10 +390,7 @@ pub fn spawn_supervised(s: &Spawn<'_>) -> io::Result<Tree> {
     cmd.current_dir(s.dir).stdin(stdin).stdout(out).stderr(err);
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
-        if s.env_remove
-            .iter()
-            .any(|p| crate::harness::env_matches(p, &k))
-        {
+        if crate::harness::env_removed(s.env_remove, s.env_keep, &k) {
             cmd.env_remove(k.as_ref());
         }
     }

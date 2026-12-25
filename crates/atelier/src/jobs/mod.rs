@@ -9,6 +9,7 @@ pub mod spec;
 pub mod stages;
 pub mod store;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -26,6 +27,47 @@ use store::Runtime;
 pub const DEFAULT_WORKSPACES: &str = "../{repo}-ws/{job_id}";
 /// Default base revision.
 pub const DEFAULT_BASE: &str = "main";
+
+/// The placeholder in job variables: the project's cache directory.
+pub const CACHE: &str = "{cache}";
+
+/// Check job variables (a stack's `job_env`, a project's `[jobs] env`):
+/// names of letters, digits and `_`; no placeholder but `{cache}`.
+pub fn check_env(env: &BTreeMap<String, String>) -> std::result::Result<(), String> {
+    for (k, v) in env {
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("`{k}` is not a variable name"));
+        }
+        if v.replace(CACHE, "").contains(['{', '}']) {
+            return Err(format!(
+                "`{k} = \"{v}\"`: the only placeholder is `{CACHE}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A job's variables: the stack's `job_env`, then the project's `[jobs]
+/// env` (which wins), with `{cache}` replaced by `cache`. A variable
+/// `inherited` says atelier's own environment sets is left out: the
+/// environment wins, as everywhere else in atelier.
+pub fn job_env(
+    stack: &BTreeMap<String, String>,
+    project: &BTreeMap<String, String>,
+    cache: &Path,
+    inherited: impl Fn(&str) -> bool,
+) -> BTreeMap<String, String> {
+    let mut cache = cache.display().to_string();
+    if cfg!(windows) {
+        cache = cache.replace('\\', "/");
+    }
+    stack
+        .iter()
+        .chain(project)
+        .filter(|(k, _)| !inherited(k))
+        .map(|(k, v)| (k.clone(), v.replace(CACHE, &cache)))
+        .collect()
+}
 
 /// The repository's directory name: `{repo}` in workspace paths.
 pub fn repo_name(root: &Path) -> String {
@@ -55,8 +97,10 @@ pub struct Request {
 /// Validate a request against the project and its profiles, and create the
 /// job directory. Nothing runs yet.
 pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
-    let config = ProjectToml::read(root)?
-        .and_then(|p| p.jobs)
+    let project = ProjectToml::read(root)?;
+    let config = project
+        .as_ref()
+        .and_then(|p| p.jobs.clone())
         .unwrap_or_default();
     let all = harnesses(root)?;
     let user = crate::config::read()?;
@@ -70,25 +114,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             available: all.names(),
         })?;
     let h = all.get(&name)?.clone();
-    let prompt_file = match &req.prompt_file {
-        Some(p) => {
-            let abs = if p.is_absolute() {
-                p.clone()
-            } else {
-                std::env::current_dir()
-                    .ctx(|| "reading the current directory".to_owned())?
-                    .join(p)
-            };
-            if !abs.is_file() {
-                return Err(Error::Environment(format!(
-                    "--prompt-file {} is not a file",
-                    abs.display()
-                )));
-            }
-            Some(store::portable(root, &abs))
-        }
-        None => None,
-    };
+    let prompt_file = prompt_file(root, req.prompt_file.as_deref())?;
     let spec = JobSpec {
         issue: req.issue.clone(),
         model: req
@@ -120,6 +146,12 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
     let profile_root = h.host_workspace_root(root, &repo);
     refuse_busy(root, &req.issue)?;
     let rt = Runtime::open(root)?;
+    let env = job_env(
+        &stack_env(project.as_ref()),
+        &config.env,
+        &rt.cache_dir(),
+        |k| std::env::var_os(k).is_some(),
+    );
     let model = spec
         .model
         .clone()
@@ -144,6 +176,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             model: model.clone(),
             base: None,
             workspace: store::portable(root, &path),
+            env: env.clone(),
             pid: None,
             agent_pid: None,
             created: now,
@@ -155,6 +188,39 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         }
     })?;
     Ok((rt, h, job))
+}
+
+/// `--prompt-file`, checked, as stored in the job (repository-relative).
+fn prompt_file(root: &Path, given: Option<&Path>) -> Result<Option<String>> {
+    let Some(p) = given else {
+        return Ok(None);
+    };
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .ctx(|| "reading the current directory".to_owned())?
+            .join(p)
+    };
+    if !abs.is_file() {
+        return Err(Error::Environment(format!(
+            "--prompt-file {} is not a file",
+            abs.display()
+        )));
+    }
+    Ok(Some(store::portable(root, &abs)))
+}
+
+/// The project's stack's `job_env`; a stack profile that's gone or broken
+/// adds nothing (`doctor` reports it).
+fn stack_env(project: Option<&ProjectToml>) -> BTreeMap<String, String> {
+    let Some(p) = project else {
+        return BTreeMap::new();
+    };
+    crate::profile::Profiles::load(crate::profile::user_dir().as_deref())
+        .ok()
+        .and_then(|all| all.get(&p.stack).ok().map(|s| s.meta.job_env.clone()))
+        .unwrap_or_default()
 }
 
 /// One candidate per issue (docs/review-spec.md §4.2): refuse an issue that
@@ -449,6 +515,33 @@ pub fn ready(root: &Path, n: usize) -> std::result::Result<Vec<issues::model::Is
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_variables_merge_and_leave_inherited_ones_alone() {
+        let map = |kv: &[(&str, &str)]| -> BTreeMap<String, String> {
+            kv.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let stack = map(&[("TARGET", "{cache}/target"), ("A", "stack")]);
+        let project = map(&[("A", "project"), ("B", "b")]);
+        let env = job_env(
+            &stack,
+            &project,
+            Path::new("/repo/.git/atelier/cache"),
+            |k| k == "B",
+        );
+        assert_eq!(
+            env,
+            map(&[
+                ("A", "project"),
+                ("TARGET", "/repo/.git/atelier/cache/target")
+            ])
+        );
+        assert!(check_env(&map(&[("X", "{cache}")])).is_ok());
+        assert!(check_env(&map(&[("X", "{repo}")])).is_err());
+        assert!(check_env(&map(&[("BAD-NAME", "x")])).is_err());
+    }
 
     #[test]
     fn ages() {

@@ -38,6 +38,8 @@ struct HarnessFile {
     env: BTreeMap<String, String>,
     #[serde(default)]
     env_remove: Vec<String>,
+    #[serde(default)]
+    env_keep: Vec<String>,
     timeout_s: u64,
     default_model: String,
     usage: String,
@@ -88,6 +90,8 @@ pub struct Harness {
     pub cwd: String,
     pub env: BTreeMap<String, String>,
     pub env_remove: Vec<String>,
+    /// Exceptions to `env_remove`: variables kept although it matches them.
+    pub env_keep: Vec<String>,
     pub timeout_s: u64,
     pub default_model: String,
     pub usage: String,
@@ -136,6 +140,7 @@ pub struct Invocation {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
+    pub env_keep: Vec<String>,
     pub stdin: Option<PathBuf>,
 }
 
@@ -300,10 +305,10 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
             return Err(bad(format!("env: invalid variable name `{k}`")));
         }
     }
-    for p in &f.env_remove {
-        if !is_env_pattern(p) {
+    for (key, list) in [("env_remove", &f.env_remove), ("env_keep", &f.env_keep)] {
+        if let Some(p) = list.iter().find(|p| !is_env_pattern(p)) {
             return Err(bad(format!(
-                "env_remove: `{p}` is not a variable name (a trailing `*` matches a prefix)"
+                "{key}: `{p}` is not a variable name (a trailing `*` matches a prefix)"
             )));
         }
     }
@@ -316,6 +321,7 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
         cwd: f.cwd,
         env: f.env,
         env_remove: f.env_remove,
+        env_keep: f.env_keep,
         timeout_s: f.timeout_s,
         default_model: f.default_model,
         usage: f.usage,
@@ -424,6 +430,7 @@ impl Harness {
             cwd: PathBuf::from(substitute(&self.cwd, Some(&host))?),
             env,
             env_remove: self.env_remove.clone(),
+            env_keep: self.env_keep.clone(),
             stdin: self
                 .stdin
                 .as_deref()
@@ -431,6 +438,12 @@ impl Harness {
                 .transpose()?,
         })
     }
+}
+
+/// Whether a child loses inherited variable `name`: an `env_remove`
+/// pattern matches it and no `env_keep` pattern does.
+pub fn env_removed(remove: &[String], keep: &[String], name: &str) -> bool {
+    remove.iter().any(|p| env_matches(p, name)) && !keep.iter().any(|p| env_matches(p, name))
 }
 
 /// Whether `env_remove` pattern `pattern` matches variable `name`.
@@ -746,8 +759,30 @@ sandbox = { wrap = [] }
         assert!(env_matches("CLAUDE*", "CLAUDE_CODE_SESSION_ID"));
         assert!(env_matches("CLAUDE*", "CLAUDE"));
         assert!(!env_matches("HOME", "HOMEPATH"));
+        let (remove, keep) = (
+            vec!["CLAUDE*".to_owned()],
+            vec!["CLAUDE_CONFIG_DIR".to_owned()],
+        );
+        assert!(env_removed(&remove, &keep, "CLAUDECODE"));
+        assert!(!env_removed(&remove, &keep, "CLAUDE_CONFIG_DIR"));
+        assert!(!env_removed(&remove, &keep, "PATH"));
         assert_eq!(substitute("a}}b{{c", None).unwrap(), "a}b{c");
         assert!(substitute("a}b", None).is_err());
+    }
+
+    /// Started from inside an agent session, the worker must not inherit
+    /// the session's variables; the user's own settings stay.
+    #[test]
+    fn built_in_profiles_drop_a_parent_sessions_variables() {
+        for h in Harnesses::load(None, None).unwrap().all() {
+            let gone = |n: &str| env_removed(&h.env_remove, &h.env_keep, n);
+            for n in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_BASE_URL"] {
+                assert!(gone(n), "{}: {n} is inherited", h.name);
+            }
+            for n in ["CLAUDE_CONFIG_DIR", "PATH", "HOME"] {
+                assert!(!gone(n), "{}: {n} is removed", h.name);
+            }
+        }
     }
 
     #[test]

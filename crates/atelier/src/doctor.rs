@@ -162,7 +162,22 @@ pub fn system(
     for t in tools {
         let name = format!("which {}", t.name);
         out.push(match exec::resolve(t.program()) {
-            Ok(p) => Check::new("system", name, Level::Ok, p.display().to_string()),
+            Ok(p)
+                if exec::on_path(&p)
+                    || !exec::tool_dirs().iter().any(|d| p.parent() == Some(d)) =>
+            {
+                Check::new("system", name, Level::Ok, p.display().to_string())
+            }
+            Ok(p) => Check::new(
+                "system",
+                name,
+                Level::Ok,
+                format!(
+                    "{} (not on this shell's PATH; atelier finds it in its tool directories)",
+                    p.display()
+                ),
+            )
+            .fix("open a new terminal to get the PATH `atelier setup` or the installer set"),
             Err(e) => {
                 let level = if t.required {
                     Level::Error
@@ -306,7 +321,7 @@ pub fn issues_fix(e: &issues::Error) -> String {
 pub fn issues_api(root: &Path) -> issues::api::Issues {
     issues::api::Issues::from_git_bug(issues::gitbug::GitBug::with_program(
         root,
-        Some(exec::program("git-bug")),
+        Some(exec::program_path("git-bug")),
     ))
 }
 

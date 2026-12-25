@@ -229,6 +229,8 @@ impl Env {
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("ATELIER_GATES", example("fake_gates"))
             .env_remove("FAKE_AGENT_MODE")
+            .env_remove("FAKE_AGENT_SHOW")
+            .env_remove("CARGO_TARGET_DIR")
             .env_remove("FAKE_AGENT_FILE")
             .env_remove("FAKE_GATES_MODE");
     }
@@ -460,6 +462,79 @@ fn a_successful_job_is_recorded_gated_and_cleaned_up() {
     assert_eq!(r.stdout.lines().count(), 1);
 }
 
+/// `.atelier/project.toml` for a project of stack `stack`, plus `extra`.
+fn project_toml(env: &Env, stack: &str, extra: &str) {
+    std::fs::create_dir_all(env.repo.join(".atelier")).unwrap();
+    std::fs::write(
+        env.repo.join(".atelier/project.toml"),
+        format!(
+            "version = 1\nstack = \"{stack}\"\natelier_version = \"0.1.0\"\n\
+             initialized = \"2026-12-25\"\n{extra}\n[profile]\nsource = \"builtin\"\n\
+             hash = \"sha256:00\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The rust stack's jobs share a `CARGO_TARGET_DIR` under the project's
+/// cache directory, the project adds its own variables, an inherited
+/// variable wins, and the unsandboxed warning is shown once.
+#[test]
+fn jobs_share_a_build_cache_and_warn_once() {
+    let Some(env) = setup("jobenv", 60) else {
+        return;
+    };
+    project_toml(
+        &env,
+        "rust",
+        "\n[jobs]\nenv = { SHARED = \"{cache}/shared\" }\n",
+    );
+    let show = ("FAKE_AGENT_SHOW", "CARGO_TARGET_DIR,SHARED");
+    // Gates fail, so the issue is free for the next job.
+    let (code, doc) = env.run(&[], &[show, ("FAKE_GATES_MODE", "fail")]);
+    assert_eq!(code, 7, "{doc:#}");
+    let warnings = doc["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("NOT sandboxed")),
+        "{doc:#}"
+    );
+    let id = doc["result"]["job"].as_str().unwrap();
+    let log = std::fs::read_to_string(env.job_file(id, "out.log")).unwrap();
+    let cache = env.repo.join(".git/atelier/cache");
+    let cache = cache.display().to_string().replace('\\', "/");
+    assert!(
+        log.contains(&format!("CARGO_TARGET_DIR={cache}/cargo-target")),
+        "{log}"
+    );
+    assert!(log.contains(&format!("SHARED={cache}/shared")), "{log}");
+    let job = job_json(&env, id);
+    assert_eq!(job["env"]["SHARED"], format!("{cache}/shared"), "{job:#}");
+
+    let (code, doc) = env.run(
+        &[],
+        &[
+            show,
+            ("FAKE_GATES_MODE", "fail"),
+            ("CARGO_TARGET_DIR", "/elsewhere"),
+        ],
+    );
+    assert_eq!(code, 7, "{doc:#}");
+    assert_eq!(
+        doc["warnings"],
+        serde_json::json!([]),
+        "shown once: {doc:#}"
+    );
+    let id = doc["result"]["job"].as_str().unwrap();
+    let log = std::fs::read_to_string(env.job_file(id, "out.log")).unwrap();
+    assert!(log.contains("CARGO_TARGET_DIR=/elsewhere"), "{log}");
+    assert!(job_json(&env, id)["env"].get("CARGO_TARGET_DIR").is_none());
+    // Every job still logs it.
+    let events = std::fs::read_to_string(env.runtime().join("events.jsonl")).unwrap();
+    assert_eq!(events.matches("\"unsandboxed\"").count(), 2, "{events}");
+}
+
 #[test]
 fn gate_failures_no_change_and_agent_failures() {
     let Some(env) = setup("outcomes", 60) else {
@@ -652,8 +727,9 @@ fn lost_jobs_are_reported_and_cleaned() {
 fn detach(env: &Env, vars: &[(&str, &str)]) -> String {
     let r = env.atelier(&["run", &env.issue, "--harness", "fake", "--detach"], vars);
     assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    // Shown the first time the harness runs in the project only.
     assert!(
-        r.stderr.starts_with("warning\tunsandboxed\t"),
+        r.stderr.is_empty() || r.stderr.starts_with("warning\tunsandboxed\t"),
         "{}",
         r.stderr
     );

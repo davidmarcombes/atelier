@@ -10,11 +10,13 @@
 ## Layout
 
 ```
+<git-common-dir>/atelier/cache/      build caches shared by jobs (`{cache}`); never synced
 <git-common-dir>/atelier/runtime/
   state.json              derived snapshot of all jobs; replaced atomically
   state.lock              lock serialising state.json and events.jsonl writes
   events.jsonl            append-only event stream; rotated
   events.1.jsonl          previous file after rotation (one kept)
+  notices/<key>           empty: notice <key> was shown (`unsandboxed-<harness>`)
   jobs/<job-id>/
     lock                  held by the job's process while it runs
     job.json              the job: spec, resolved inputs, stages; replaced atomically
@@ -27,7 +29,11 @@
 ```
 
 `<git-common-dir>` is `git rev-parse --git-common-dir`, so all jj workspaces of
-a repository share one runtime directory.
+a repository share one runtime directory and one cache directory. The
+cache holds what the job variables point at (`atelier-spec.md` §8, "Job
+environment"), such as the rust stack's shared `CARGO_TARGET_DIR`; atelier
+never deletes it, and deleting it only costs a rebuild. `notices/` remembers
+the warnings `run` shows once per project; deleting it shows them again.
 
 ## Rules
 
@@ -95,6 +101,7 @@ stops its issue, and removes its directory and workspace.
   "model": "sonnet",
   "base": "8f17b404c909a9e1b86fd85b9cb4baf457fdcae0",
   "workspace": "../shop-ws/20261218-154123-3b24",
+  "env": { "CARGO_TARGET_DIR": "/home/me/src/shop/.git/atelier/cache/cargo-target" },
   "pid": 39756,
   "agent_pid": 39770,
   "created": "2026-12-18T15:41:23.650Z",
@@ -113,7 +120,8 @@ A revision job (`atelier revise`, `review-spec.md` §5.2) also has
 `spec.revise = {"tree", "commit"}`: the workspace starts at that commit
 instead of `base`, the record carries `revises = <tree>`, and leaving the
 tree unchanged is `no-change`.
-`workspace` is computed when the job is created; `issue`, `harness.key` and
+`env` holds the job variables, resolved when the job is created; absent
+when there are none. `workspace` is computed when the job is created; `issue`, `harness.key` and
 `base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
 process group; on Windows its tree is the Job Object
 `atelier-<job-id>-child`). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,

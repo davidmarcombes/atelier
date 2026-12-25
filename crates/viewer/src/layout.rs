@@ -38,14 +38,14 @@ pub fn page(shell: &Shell, page: &Page<'_>, body: &Html) -> Html {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="htmx-config" content=(HTMX_CONFIG);
-                title { (page.title) " · atelier" }
+                title { (page.title) " · " (shell.project()) }
                 link rel="stylesheet" href="/static/app.css";
                 script src="/static/htmx.min.js" defer {}
                 script src="/static/htmx-ext-sse.min.js" defer {}
             }
             body hx-ext="sse" sse-connect="/events" hx-headers=(headers) {
                 header.top {
-                    a.brand href="/" { "atelier" }
+                    a.brand href="/" title="atelier" { (shell.project()) }
                     nav {
                         @for src in shell.sources() {
                             a href={ "/" (src.id()) }

@@ -246,6 +246,8 @@ then force kill. A foreground job on Windows has no console of its own, so
 
 ## In the viewer
 
-Not wired yet: the `orchestrator` source still reports "not available yet".
-It will read `state.json`, show running jobs on the home tile and a jobs page,
-and tail `out.log` over SSE.
+The viewer's `jobs` source (`viewer-spec.md`, Jobs) reads the job
+directories through `atelier::jobs::store::Runtime`, without locking: an
+unfinished job's status (`running` or `lost`) is the one in `state.json`
+(`Runtime::stored_statuses`); the agent's final message comes from the end
+of `out.log` (`Runtime::final_message`). It doesn't tail `out.log` live yet.

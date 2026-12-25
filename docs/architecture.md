@@ -76,7 +76,7 @@ events (with group and meta), the attestations, and who promoted it.
 | `crates/ledger` | implemented: all commands, sync over git; unit and end-to-end tests |
 | `crates/issues` | implemented: planning on top of git-bug (relations, ready queue, validated labels), `issues-spec.md`, ADR 0025; SHA-1 repositories only |
 | git-bug (external) | stores issues in `refs/bugs/*`; `issues` calls its CLI as a subprocess only |
-| `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger and issues; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
+| `crates/viewer` | implemented: `atelier-view`, a local web UI over ledger, issues and jobs; reads through their libraries only; `viewer-spec.md`, ADR 0026 |
 | `crates/cliout` | implemented: output formats shared by the three CLIs (`--format human\|json\|compact`); `cli-conventions.md`, ADR 0035 |
 | `crates/atelier` | implemented: the `atelier` CLI for machine and project chores (`setup` and a user config, ADR 0042; `init`, `doctor`, `sync`) with data-driven stack profiles in `templates/`; `atelier-spec.md`, ADRs 0029–0032. Agent jobs (`run`, `jobs`, `wait`, `logs`, `cancel`, `status`) with data-driven harness profiles; `harness-spec.md`, `runtime-spec.md`, ADR 0036. Review and landing (`review`, `land`, `reject`, `revise`, `review prune`; a policy in `.atelier/review.toml`, human, shadow or auto mode); `review-spec.md`, ADR 0040. Works the same on Windows, Linux and macOS: OS differences in `crates/proctree` and `crates/winproc`, ADR 0038 |
 | `crates/proctree` | implemented: process trees on every OS (spawn, stop, kill, deadline, detach), shared by `atelier` and `gates`; ADR 0038 |
@@ -109,7 +109,7 @@ crate and never parses their files itself. Its only write is creating an issue
 through `issues::api`. The tools don't know it exists. Job processes publish
 live status as ephemeral files under `<git-common-dir>/atelier/runtime/`
 (`runtime-spec.md`); anything durable they produce goes to the ledger.
-The viewer doesn't read them yet.
+The viewer reads them through `atelier::jobs::store`, without locking.
 
 ## Planned: orchestrator
 

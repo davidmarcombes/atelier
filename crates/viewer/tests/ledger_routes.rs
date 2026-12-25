@@ -328,3 +328,63 @@ async fn home_tile_shows_median_promoted_cost() {
         r.body
     );
 }
+
+/// What `atelier land` leaves after a rebase: the attempt, and its rebased
+/// copy (tagged `rebased_from`), both gated with a skipped required gate
+/// and promoted as the same commit.
+fn rebased_landing(name: &str) -> (Repo, String) {
+    let repo = Repo::new(name, "sha1");
+    std::fs::create_dir_all(repo.dir.join(".atelier")).unwrap();
+    std::fs::write(
+        repo.dir.join(".atelier/gates.toml"),
+        "v = 1\n[gate.test]\nargv = [\"t\"]\n[gate.config]\nbuiltin = \"gates-config\"\n\
+         [policy.default]\ngates = [\"test\", \"config\"]\n",
+    )
+    .unwrap();
+    repo.ledger(&["init", "--machine", "m1"]);
+    repo.git(&["checkout", "--quiet", "-b", "work"]);
+    let c1 = repo.commit_file("a.txt", "a\n");
+    let tree1 = repo.tree(&c1);
+    let c2 = repo.commit_file("b.txt", "b\n");
+    for (c, meta) in [
+        (&c1, vec!["cost_usd=0.5".to_owned()]),
+        (&c2, vec![format!("rebased_from={tree1}")]),
+    ] {
+        let mut args = vec!["record", c, "--group", "bug:abc1234"];
+        for m in &meta {
+            args.extend(["--meta", m]);
+        }
+        repo.ledger(&args);
+        repo.ledger(&["attest", c, "--check", "test", "--outcome", "pass"]);
+        repo.ledger(&["attest", c, "--check", "config", "--outcome", "skip"]);
+    }
+    repo.ledger(&["promote", &c1, "--commit", &c2]);
+    repo.ledger(&["promote", &c2, "--commit", &c2]);
+    (repo, tree1)
+}
+
+#[tokio::test]
+async fn a_rebased_landing_is_one_candidate_and_a_skipped_gate_passes() {
+    let (repo, tree1) = rebased_landing("ledger-rebased");
+    let (app, _) = repo.app(None);
+    let r = get(&app, "/ledger").await;
+    assert!(
+        r.body.contains("<td>1</td><td>1</td><td>0</td>"),
+        "one candidate, promoted once: {}",
+        r.body
+    );
+
+    let r = get(&app, "/ledger/efficiency?by=&from=&to=").await;
+    assert!(
+        r.body
+            .contains(r#"<td title="gate results known for 1/1">1/1 (100%)</td>"#),
+        "a skipped required gate doesn't block: {}",
+        r.body
+    );
+    assert!(r.body.contains("passed or were skipped: test, config"));
+
+    let r = get(&app, "/ledger/group/bug%3Aabc1234").await;
+    assert!(r.body.contains("1/2 pass, 1 skip"), "{}", r.body);
+    assert!(r.body.contains("rebase of"), "{}", r.body);
+    assert!(r.body.contains(&format!("/ledger/cand/{tree1}")));
+}

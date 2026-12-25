@@ -33,6 +33,10 @@ pub fn candidate_url(tree: &str) -> String {
     format!("/ledger/cand/{}", encode_segment(tree))
 }
 
+pub fn job_url(id: &str) -> String {
+    format!("/jobs/job/{}", encode_segment(id))
+}
+
 pub fn why_url(commit: &str) -> String {
     format!("/ledger/why?commit={}", encode_segment(commit))
 }

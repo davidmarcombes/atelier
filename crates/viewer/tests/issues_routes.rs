@@ -168,3 +168,50 @@ async fn form_validation_and_pickers() {
     let prefill = get(&app, &format!("/issues/new?found_in={a}")).await;
     assert!(prefill.body.contains(r#"type="hidden" name="found_in""#));
 }
+
+/// The list shows open issues by default, and all of them when none is
+/// open, so a finished project doesn't look empty.
+#[tokio::test]
+async fn list_defaults_to_all_when_nothing_is_open() {
+    let Some(repo) = repo("issues-all-closed") else {
+        return;
+    };
+    let program = git_bug_program();
+    let (app, _) = repo.app(Some(&program));
+    let a = create(&app, "title=First+thing&type=feat&prio=1").await;
+    let b = create(&app, "title=Second+thing&type=bug&prio=2").await;
+    repo.git_bug(&["bug", "status", "close", &a]);
+    let (app, _) = repo.app(Some(&program));
+    let r = get(&app, "/issues").await;
+    assert!(r.body.contains("Second thing"));
+    assert!(
+        !r.body.contains("First thing"),
+        "open only while one is open"
+    );
+
+    repo.git_bug(&["bug", "status", "close", &b]);
+    let (app, _) = repo.app(Some(&program));
+    let r = get(&app, "/issues").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(
+        r.body.contains("No open issues; showing all 2 closed."),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("First thing") && r.body.contains("Second thing"));
+    assert!(
+        r.body
+            .contains(r#"<option value="all" selected>all</option>"#),
+        "{}",
+        r.body
+    );
+
+    let r = get(&app, "/issues?status=open").await;
+    assert!(r.body.contains("No matching issues."));
+    assert!(
+        r.body
+            .contains(r#"href="/issues?status=closed">2 closed</a>"#),
+        "{}",
+        r.body
+    );
+}

@@ -126,11 +126,31 @@ impl Snapshot {
 
     /// Every group, most recently active first.
     pub fn groups(&self) -> Vec<GroupSummary> {
+        self.groups_without(&[])
+    }
+
+    /// Like [`Snapshot::groups`], without the candidates whose every
+    /// `record` carries one of the meta keys in `without` (like `ledger
+    /// stats --without`; e.g. `rebased_from`, a rebase made when landing).
+    /// Their events still count for `last_activity`. The ledger doesn't
+    /// interpret the keys.
+    pub fn groups_without(&self, without: &[&str]) -> Vec<GroupSummary> {
         let mut by_name: BTreeMap<&str, GroupSummary> = BTreeMap::new();
         let conflicted: HashSet<&Oid> = self.conflicts.iter().map(|c| &c.tree).collect();
         for c in self.candidates.values() {
-            let last = self
-                .events_for(&c.tree)
+            let events = self.events_for(&c.tree);
+            let records: Vec<_> = events
+                .iter()
+                .filter_map(|e| match &e.op {
+                    Op::Record(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            let left_out = !records.is_empty()
+                && records
+                    .iter()
+                    .all(|r| without.iter().any(|k| r.meta.contains_key(*k)));
+            let last = events
                 .iter()
                 .map(|e| e.at)
                 .max()
@@ -145,6 +165,10 @@ impl Snapshot {
                     conflicts: 0,
                     last_activity: OffsetDateTime::UNIX_EPOCH,
                 });
+                g.last_activity = g.last_activity.max(last);
+                if left_out {
+                    continue;
+                }
                 g.candidates += 1;
                 match c.state {
                     State::Recorded => g.recorded += 1,
@@ -155,7 +179,6 @@ impl Snapshot {
                 if conflicted.contains(&c.tree) {
                     g.conflicts += 1;
                 }
-                g.last_activity = g.last_activity.max(last);
             }
         }
         let mut out: Vec<GroupSummary> = by_name.into_values().collect();
@@ -494,6 +517,45 @@ mod tests {
             (2, 0, 1, 1, 0)
         );
         assert_eq!(bug.last_activity.unix_timestamp(), 140);
+    }
+
+    /// A rebased copy (its record carries `rebased_from`) promoted to the
+    /// same commit as the original isn't a second candidate.
+    #[test]
+    fn groups_without_leave_out_tagged_candidates() {
+        let mut events = snapshot().events;
+        let mut meta = Meta::default();
+        meta.insert(
+            "rebased_from".to_owned(),
+            crate::event::MetaValue::Text(oid('a').to_string()),
+        );
+        events.push(ev(
+            "m1",
+            300,
+            Op::Record(Record {
+                tree: oid('f'),
+                change_id: None,
+                group: Some("bug:1".to_owned()),
+                meta,
+            }),
+        ));
+        events.push(ev(
+            "m1",
+            310,
+            Op::Promote(Promote {
+                tree: oid('f'),
+                commit: oid('c'),
+                resolves: vec![],
+                meta: Meta::default(),
+            }),
+        ));
+        let s = Snapshot::from_events(events, HashSet::new());
+        let bug = |gs: Vec<GroupSummary>| gs.into_iter().find(|g| g.name == "bug:1").unwrap();
+        let all = bug(s.groups());
+        assert_eq!((all.candidates, all.promoted), (3, 2));
+        let attempts = bug(s.groups_without(&["rebased_from"]));
+        assert_eq!((attempts.candidates, attempts.promoted), (2, 1));
+        assert_eq!(attempts.last_activity.unix_timestamp(), 310);
     }
 
     #[test]

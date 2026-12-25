@@ -142,6 +142,7 @@ fn gates_cell(a: &Attempt) -> Html {
         return html! { td.muted { "—" } };
     }
     let passed = a.checks.values().filter(|v| **v == Verdict::Pass).count();
+    let skipped = a.checks.values().filter(|v| **v == Verdict::Skip).count();
     let failed = a.checks.values().any(|v| *v == Verdict::Fail);
     let class = if a.gates_passed {
         "pass"
@@ -157,22 +158,29 @@ fn gates_cell(a: &Attempt) -> Html {
             let v = match v {
                 Verdict::Pass => "pass",
                 Verdict::Fail => "fail",
+                Verdict::Skip => "skip",
                 Verdict::None => "no result",
             };
             format!("{c}: {v}")
         })
         .collect();
+    let mut text = format!("{passed}/{} pass", a.checks.len());
+    if skipped > 0 {
+        text = format!("{text}, {skipped} skip");
+    }
     html! {
-        td title=(detail.join(", ")) { (chip(class, &format!("{passed}/{} pass", a.checks.len()))) }
+        td title=(detail.join(", ")) { (chip(class, &text)) }
     }
 }
 
 // ------------------------------------------------------------------ group table
 
-/// Records carrying these keys aren't attempts (a rebase made by
-/// `atelier land`, `review-spec.md` §6.1), so they're never counted.
+/// Records carrying this key aren't attempts but a rebase made by
+/// `atelier land` (`review-spec.md` §6.1), so they're never counted.
+pub const REBASED_FROM: &str = "rebased_from";
+
 fn not_attempts() -> Vec<String> {
-    vec!["rebased_from".to_owned()]
+    vec![REBASED_FROM.to_owned()]
 }
 
 /// One row per recorded attempt in `group`: harness, model, gates,
@@ -348,7 +356,7 @@ pub fn page_body(events: &[Event], params: &Params, require: &[String]) -> Html 
             code { "tokens_in" } ", " code { "tokens_out" } ", " code { "cost_usd" } ", " code { "duration_s" } ")"
             " per candidate. Tokens are input + output, without cache reads. "
             "Each value says how many candidates had it; missing is never counted as zero."
-            @if !require.is_empty() { " Gates passed means these passed: " (require.join(", ")) "." }
+            @if !require.is_empty() { " Gates passed means these passed or were skipped: " (require.join(", ")) "." }
         }
         form.filters method="get" action="/ledger/efficiency" {
             @for i in 0..MAX_BY {

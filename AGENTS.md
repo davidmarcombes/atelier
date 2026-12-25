@@ -13,7 +13,7 @@ intentionally promoted states land in git (the **code store**). See
 |-----------------------|-------------------------------------------------------|
 | `crates/ledger/`      | the `ledger` CLI and library                          |
 | `crates/issues/`      | the `issues` CLI: planning on top of git-bug          |
-| `crates/viewer/`      | `atelier-view`: local web UI over ledger and issues   |
+| `crates/viewer/`      | `atelier-view`: local web UI over ledger, issues, jobs |
 | `crates/atelier/`     | the `atelier` CLI: `setup`, `init`, `doctor`, `sync`, jobs |
 | `crates/gates/`       | the `gates` CLI: runs a gate policy, attests results  |
 | `crates/cliout/`      | output formats shared by the three CLIs               |

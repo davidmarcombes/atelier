@@ -25,7 +25,7 @@ Spec: `docs/viewer-spec.md`. Decision: ADR 0026. Also read `agents/rust.md`.
 ## Add a source
 
 1. Create `src/sources/<id>.rs` with a type implementing `source::Source`
-   (copy `orchestrator.rs` as the skeleton, `ledger.rs` for a full example):
+   (copy `jobs.rs` as a small example, `ledger.rs` for a full one):
    - `health()`: cheap; distinguish "not set up" (with fix) from errors;
    - `tile()`: a few counts for the home page;
    - `routes()`: relative routes (`/`, `/thing/{id}`); they're nested under

@@ -87,7 +87,7 @@ AGENTS.md / CLAUDE.md   instructions for coding agents (CLAUDE.md just imports A
 agents/                 focused sub-instructions loaded on demand
 crates/ledger/          the ledger CLI + library
 crates/issues/          the issues CLI (git-bug wrapper) + library
-crates/viewer/          atelier-view: local web UI over ledger and issues
+crates/viewer/          atelier-view: local web UI over ledger, issues and jobs
 crates/atelier/         the atelier CLI: setup, init, doctor, sync, agent jobs, review and landing
 crates/gates/           the gates CLI: runs gate policies, attests results
 crates/cliout/          output formats shared by the CLIs (human, json, compact)

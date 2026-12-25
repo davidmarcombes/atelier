@@ -258,7 +258,14 @@ async fn list_page(
             Ok(g) => g,
             Err(r) => return r,
         };
-        let status = f.status.unwrap_or_else(|| "open".to_owned());
+        // Default: open issues, or all of them when none is open (an empty
+        // first screen reads as missing data).
+        let any_open = g.issues().iter().any(Issue::is_open);
+        let defaulted = f.status.is_none() && !any_open && !g.issues().is_empty();
+        let status = f
+            .status
+            .unwrap_or_else(|| if defaulted { "all" } else { "open" }.to_owned());
+        let closed = g.issues().iter().filter(|i| !i.is_open()).count();
         let kind = f.kind.unwrap_or_default();
         let prio = f.prio.unwrap_or_default();
         let state = f.state.unwrap_or_default();
@@ -294,7 +301,11 @@ async fn list_page(
                 div { label for="q" { "Text" } input #q type="search" name="q" value=(q); }
                 input type="submit" value="Filter";
             }
-            @if list.is_empty() { p.muted { "No matching issues." } } @else { (issue_rows(&g, &list)) }
+            @if defaulted { p.muted { "No open issues; showing all " (closed) " closed." } }
+            @if list.is_empty() {
+                p.muted { "No matching issues."
+                    @if status == "open" && closed > 0 { " " a href="/issues?status=closed" { (closed) " closed" } "." } }
+            } @else { (issue_rows(&g, &list)) }
         };
         page(&shell, "Issues", &uri.to_string(), &body)
     })

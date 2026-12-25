@@ -20,7 +20,8 @@ At startup it prints `http://127.0.0.1:<port>/?t=<token>`. Open that URL.
 
 1. **Separate process, file-based.** The viewer reads each tool's state through
    that tool's library crate (`ledger::query`, `ledger::commands`,
-   `issues::api`). It never parses ledger files, refs or git-bug output itself.
+   `issues::api`, `atelier::jobs::store`). It never parses ledger files, refs,
+   git-bug output or job runtime files itself.
    A missing read function is added to the library, with tests. Files it
    does read itself (`.atelier/gates.toml`) go through `ledger::files::read`,
    which retries once while another process replaces the file [0038].
@@ -62,27 +63,29 @@ never a 500). The home page shows the same box in place of the tile.
 | ledger | ledger not initialised | `ledger init --machine <machine-id>` |
 | issues | git-bug missing, untested version, no identity, not a repository | the install or `git bug user new …` command |
 | issues | SHA-256 repository | `Unavailable`: git-bug 0.12 cannot open it |
-| orchestrator | always | `Unavailable`: not implemented; see `docs/runtime-spec.md` |
+| jobs | not a git repository | `jj git init --colocate   # or: git init` |
 
 ## Routes
 
 | Route | Content |
 |-------|---------|
 | `/` | one tile per source |
-| `/ledger` | groups with candidate counts and last activity, text filter; ungrouped candidates |
-| `/ledger/group/<g>` | comparison table (one row per recorded attempt: harness, model, gates, decision, tokens in/out/cached, turns, cost, duration); timeline of events; gate chips (pass/fail/…); decisions with reasons; for `bug:<id>`, a link to the issue |
+| `/ledger` | groups with candidate counts and last activity, text filter; ungrouped candidates. A candidate whose records all carry `rebased_from` (a rebase made when landing) isn't counted: it is the same attempt |
+| `/ledger/group/<g>` | comparison table (one row per recorded attempt: harness, model, gates, decision, tokens in/out/cached, turns, cost, duration); timeline of events, a rebased copy marked "rebase of <tree>"; gate chips (pass/fail/…); decisions with reasons; for `bug:<id>`, a link to the issue |
 | `/ledger/cand/<tree>` | meta (blob values viewable), attestations with logs, decisions, resulting commit, diff against the base |
 | `/ledger/blob/<oid>` | a blob, only if a ledger event references it |
 | `/ledger/why?commit=<rev>` | commit → decision → candidate → gates → meta |
 | `/ledger/status` | unsynced event count, conflicts |
 | `/ledger/efficiency` | `ledger::stats` buckets (see Efficiency); `/efficiency` redirects here with its query string |
-| `/issues` | list; filters `status`, `type`, `prio`, `state`, `q` (text) |
+| `/issues` | list; filters `status` (default `open`, or `all` when no issue is open, saying so), `type`, `prio`, `state`, `q` (text) |
 | `/issues/ready` | the ready queue |
 | `/issues/<id>` | body, comments, labels, relations with statuses, ledger group link |
 | `/issues/<id>/tree` | trees: hierarchy (parent → children), what it waits on, what waits on it |
 | `/issues/lint` | lint findings |
 | `/issues/new` | GET: form. POST: create, then 303 to `/issues/<short>`; on a validation error, 422 with the form re-rendered |
 | `/issues/pick`, `/pick/chip`, `/pick/none` | htmx fragments for the form's title-search pickers |
+| `/jobs` | `atelier run` jobs, newest first: id, issue and title, status (`running`, `lost` or the outcome), model, cost, agent time, the first line of the agent's final message (see Jobs) |
+| `/jobs/job/<id>` | one job: issue, harness, model, base, workspace; the agent's final message; the result (summary, reason, candidate link, usage, gates, review, warnings); stages; the last 200 lines of `out.log` |
 | `/events` | Server-Sent Events (see Live updates) |
 | `/static/<file>` | embedded htmx, SSE extension, CSS |
 
@@ -94,11 +97,24 @@ Columns: candidates, gates passed, promoted, median and p90 of
 `tokens_in+tokens_out`, median `cost_usd`, median `duration_s`. Each value
 shows how many candidates had it, e.g. `(12/30)`, and its tooltip says
 "cost known for 12/30 (1 not a number)". "Gates passed" also requires every
-required gate of the `default` policy in `.atelier/gates.toml`. The home
+required gate of the `default` policy in `.atelier/gates.toml` to have passed
+or been skipped (a skipped gate doesn't block, `gates-spec.md`). The home
 ledger tile adds the median `cost_usd` of promoted candidates among those
 recorded in the last 30 days, with how many had a cost. Everywhere,
 records tagged `rebased_from` (a rebase made when landing, not an attempt;
 `review-spec.md` §6.1) are left out.
+
+**Jobs.** The jobs source reads `<git-common-dir>/atelier/runtime/`
+(`runtime-spec.md`) through `atelier::jobs::store::Runtime`: `job.json`,
+`result.json`, and the end of `out.log` for the agent's final message
+(`atelier::usage::final_message`: Claude Code's `result` text). It never
+takes a job's lock, so an unfinished job shows the status the last writer of
+`state.json` saw (`running` or `lost`). No runtime directory means no jobs,
+not an error. Job ids are checked (`spec::valid_id`) before any file is read.
+
+**Project name.** The header and page titles show the directory name of the
+repository's main workspace (the one holding `.git`, so every jj workspace
+shows the same name).
 
 **Diff base.** A candidate's diff is against the tip of the branch `main`, or
 `master` if there is no `main` (`ledger::query::main_base`). Diffs are unified,
@@ -143,7 +159,9 @@ machine, reaching the viewer.
   `#tile-<id>`. No JSON API is involved.
 
 Watched paths: the ledger watches `<git-common-dir>/ledger/`, `refs/ledger`,
-`refs/ledger-remotes` and `packed-refs`; the
+`refs/ledger-remotes` and `packed-refs`; jobs watch `state.json` and
+`events.jsonl` in the runtime directory (not `out.log`, which changes all
+the time while an agent runs); the
 issues source watches `refs/bugs`, `refs/identities` and `packed-refs` in
 the git common dir. Not `git-bug/`: git-bug rewrites its cache there on
 every read, so watching it makes every page that shows issues reload itself
@@ -152,4 +170,4 @@ in a loop (and resets forms on it).
 ## Open questions
 
 - Multi-repository: a repository switcher, one `RepoCtx` per repository.
-- Orchestrator source: implement against `docs/runtime-spec.md`.
+- Jobs: tail `out.log` live over SSE.

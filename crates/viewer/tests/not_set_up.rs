@@ -42,16 +42,38 @@ async fn missing_git_bug_shows_how_to_install_it() {
     }
 }
 
+/// Outside any repository (a directory in the system temp dir), the jobs
+/// source says how to make one.
 #[tokio::test]
-async fn orchestrator_is_not_available_yet() {
-    let (app, _) = Repo::new("nsu-orch", "sha1").app(None);
-    let r = get(&app, "/orchestrator").await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.body.contains("not available"));
-    assert!(r.body.contains("docs/runtime-spec.md"));
+async fn jobs_outside_a_repository_show_how_to_make_one() {
+    let dir = std::env::temp_dir().join(format!("atelier-view-norepo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if viewer::source::repo_root(&dir).is_some() {
+        eprintln!(
+            "SKIPPED jobs_outside_a_repository_show_how_to_make_one: temp dir is in a repository"
+        );
+        return;
+    }
+    let config = viewer::Config {
+        repo: dir.clone(),
+        port: common::PORT,
+        git_bug: Some(common::NO_GIT_BUG.into()),
+        live: viewer::LiveMode::Off,
+    };
+    let (app, _) = viewer::app(
+        &config,
+        viewer::security::Security::fixed(common::PORT, common::TOKEN, common::CSRF),
+    );
+    for uri in ["/jobs", "/jobs/job/20261218-154123-3b24"] {
+        let r = get(&app, uri).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+        assert!(r.body.contains("not set up"), "{uri}: {}", r.body);
+        assert!(r.body.contains("git init"), "{uri}");
+    }
     let home = get(&app, "/").await;
-    assert!(home.body.contains("tile-orchestrator"));
-    assert!(home.body.contains("Not available yet"));
+    assert!(home.body.contains("tile-jobs"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

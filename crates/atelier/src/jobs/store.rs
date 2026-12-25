@@ -410,6 +410,60 @@ impl Runtime {
         })
     }
 
+    /// The status (`running` or `lost`) of each unfinished job as the last
+    /// writer of `state.json` saw it. Reads only, never locks: for readers
+    /// in other processes, like the viewer, which must not take a job's
+    /// lock (a starting job would find it held). Empty without the file.
+    pub fn stored_statuses(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let state: Option<serde_json::Value> = read_json(&self.dir.join("state.json"))?;
+        let jobs = state
+            .as_ref()
+            .and_then(|s| s["jobs"].as_array())
+            .map_or(&[][..], Vec::as_slice);
+        Ok(jobs
+            .iter()
+            .filter_map(|j| {
+                Some((
+                    j["id"].as_str()?.to_owned(),
+                    j["status"].as_str()?.to_owned(),
+                ))
+            })
+            .collect())
+    }
+
+    /// The last `max` bytes of the job's `out.log` (from the first whole
+    /// line when cut), lossily decoded. `None` without the file.
+    pub fn log_tail(&self, id: &str, max: u64) -> Result<Option<String>> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let path = self.file(id, "out.log");
+        let mut f = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).ctx(|| format!("opening {}", path.display())),
+        };
+        let len = f.metadata().map_or(0, |m| m.len());
+        let start = len.saturating_sub(max);
+        let mut bytes = Vec::new();
+        f.seek(SeekFrom::Start(start))
+            .and_then(|_| f.read_to_end(&mut bytes))
+            .ctx(|| format!("reading {}", path.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let text = match text.find('\n') {
+            Some(i) if start > 0 => &text[i + 1..],
+            _ => &text[..],
+        };
+        Ok(Some(text.to_owned()))
+    }
+
+    /// The agent's final message (`usage::final_message`), from the end
+    /// of the job's `out.log` (its last 1 MiB). `None` without one.
+    pub fn final_message(&self, id: &str) -> Result<Option<String>> {
+        const TAIL: u64 = 1024 * 1024;
+        Ok(self
+            .log_tail(id, TAIL)?
+            .and_then(|t| crate::usage::final_message(&t)))
+    }
+
     /// Rebuild `state.json` from the job directories, under `state.lock`.
     pub fn rebuild_state(&self) -> Result<()> {
         let _lock = self.state_lock()?;
@@ -569,6 +623,38 @@ mod tests {
         done.status = Status::Finished;
         done.outcome = Some(Outcome::NoChange);
         assert_eq!(rt.shown(&done), Shown::Finished(Outcome::NoChange));
+        fs::remove_dir_all(&rt.dir).unwrap();
+    }
+
+    /// What readers in other processes get without taking any lock: the
+    /// writer's view of unfinished jobs, and the agent's final message.
+    #[test]
+    fn readers_get_stored_statuses_and_the_final_message() {
+        let rt = runtime("readers");
+        assert!(rt.stored_statuses().unwrap().is_empty(), "no state.json");
+        let a = rt.create(|id| job(id, "abc")).unwrap();
+        let mut b = rt.create(|id| job(id, "def")).unwrap();
+        b.status = Status::Finished;
+        b.outcome = Some(Outcome::GatesPassed);
+        rt.save_job(&b).unwrap();
+        rt.rebuild_state().unwrap();
+        let s = rt.stored_statuses().unwrap();
+        assert_eq!(s.len(), 1, "finished jobs aren't listed: {s:?}");
+        assert_eq!(s[&a.id], "lost", "nobody holds its lock");
+
+        assert_eq!(rt.final_message(&a.id).unwrap(), None, "no out.log");
+        fs::write(
+            rt.file(&a.id, "out.log"),
+            "== atelier: agent: claude\n{\"type\":\"result\",\"result\":\"Done: fixed it.\"}\n\
+             == atelier: gates: gates run\ngates: fmt: passed (0.1s)\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rt.final_message(&a.id).unwrap().as_deref(),
+            Some("Done: fixed it.")
+        );
+        let tail = rt.log_tail(&a.id, 40).unwrap().unwrap();
+        assert_eq!(tail, "gates: fmt: passed (0.1s)\n", "cut at a whole line");
         fs::remove_dir_all(&rt.dir).unwrap();
     }
 

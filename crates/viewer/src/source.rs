@@ -2,7 +2,7 @@
 //! [`registry`]. See `docs/viewer-spec.md` §2.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -13,9 +13,7 @@ use axum::response::{IntoResponse, Response};
 use maud::Html;
 
 use crate::layout;
-use crate::sources::{
-    issues::IssuesSource, ledger::LedgerSource, orchestrator::OrchestratorSource,
-};
+use crate::sources::{issues::IssuesSource, jobs::JobsSource, ledger::LedgerSource};
 
 /// The repository the viewer looks at. Everything per-repo hangs off this, so
 /// several repositories later means several `RepoCtx`.
@@ -24,6 +22,39 @@ pub struct RepoCtx {
     /// Any directory inside the repository; libraries discover the rest.
     pub dir: PathBuf,
     pub git_bug: Option<OsString>,
+}
+
+/// The repository's main workspace (the directory holding `.git`, so
+/// every jj workspace of a repository gives the same one) and its git
+/// common dir. `None` outside a repository.
+pub fn repo_root(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let store = ledger::store::Store::discover_from(dir).ok()?;
+    let common = std::path::absolute(store.repo.common_dir()).ok()?;
+    let root = if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent()?.to_path_buf()
+    } else {
+        std::path::absolute(store.repo.workdir()?).ok()?
+    };
+    Some((root, common))
+}
+
+/// The project's name: the directory name of [`repo_root`], else of the
+/// nearest directory above `dir` with `.git` or `.jj`, else of `dir`.
+pub fn project_name(dir: &Path) -> String {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let root = repo_root(&dir).map_or_else(
+        || {
+            dir.ancestors()
+                .find(|d| d.join(".git").exists() || d.join(".jj").is_dir())
+                .unwrap_or(&dir)
+                .to_path_buf()
+        },
+        |(root, _)| root,
+    );
+    root.file_name().map_or_else(
+        || "atelier".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// Can a source show its pages?
@@ -88,25 +119,33 @@ pub fn registry(repo: &RepoCtx) -> Vec<Arc<dyn Source>> {
     vec![
         Arc::new(LedgerSource::new(repo)),
         Arc::new(IssuesSource::new(repo)),
-        Arc::new(OrchestratorSource),
+        Arc::new(JobsSource::new(repo)),
     ]
 }
 
-/// What every page needs: the nav (all sources) and the CSRF token.
+/// What every page needs: the nav (all sources), the CSRF token and the
+/// project's name.
 #[derive(Clone)]
 pub struct Shell {
     sources: Arc<OnceLock<Vec<Arc<dyn Source>>>>,
     csrf: Arc<str>,
+    project: Arc<str>,
 }
 
 impl Shell {
-    pub fn new(sources: Vec<Arc<dyn Source>>, csrf: String) -> Shell {
+    pub fn new(sources: Vec<Arc<dyn Source>>, csrf: String, project: String) -> Shell {
         let cell = OnceLock::new();
         let _ = cell.set(sources);
         Shell {
             sources: Arc::new(cell),
             csrf: csrf.into(),
+            project: project.into(),
         }
+    }
+
+    /// Shown in the header and page titles ([`project_name`]).
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     pub fn sources(&self) -> &[Arc<dyn Source>] {

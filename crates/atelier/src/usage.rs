@@ -70,6 +70,28 @@ pub fn parse(id: &str, output: &str) -> Usage {
     }
 }
 
+/// The agent's final message, for the parsers whose output has one:
+/// `claude-code-json`'s `result` text. Tried in [`PARSERS`] order, so the
+/// caller doesn't need the job's profile. `None` when nothing matches.
+pub fn final_message(output: &str) -> Option<String> {
+    result_line(output)
+        .and_then(|doc| doc["result"].as_str().map(str::to_owned))
+        .filter(|m| !m.trim().is_empty())
+}
+
+/// The last line of `output` that is a JSON object with `"type": "result"`.
+fn result_line(output: &str) -> Option<Value> {
+    output.lines().rev().find_map(|l| {
+        let l = l.trim();
+        if !l.starts_with('{') {
+            return None;
+        }
+        serde_json::from_str::<Value>(l)
+            .ok()
+            .filter(|v| v["type"] == "result")
+    })
+}
+
 /// Claude Code with `--output-format json`: the last line that is a JSON
 /// object with `"type": "result"` (docs/jobs-spike.md §3).
 ///
@@ -83,15 +105,7 @@ pub fn parse(id: &str, output: &str) -> Usage {
 /// On an error result whose token counts are all zero (budget exhausted,
 /// unknown model), the counts are unknown, not zero, and are left out.
 fn claude_code_json(output: &str) -> Usage {
-    let Some(doc) = output.lines().rev().find_map(|l| {
-        let l = l.trim();
-        if !l.starts_with('{') {
-            return None;
-        }
-        serde_json::from_str::<Value>(l)
-            .ok()
-            .filter(|v| v["type"] == "result")
-    }) else {
+    let Some(doc) = result_line(output) else {
         return Usage::default();
     };
     let u = &doc["usage"];
@@ -168,6 +182,25 @@ mod tests {
         let u = parse("claude-code-json", UNKNOWN_MODEL);
         assert_eq!(u.tokens_in, None);
         assert_eq!(u.cost_usd, Some(0.0));
+    }
+
+    #[test]
+    fn final_message_is_the_result_text() {
+        let log =
+            format!("progress\n{SUCCESS}\n== atelier: gates: gates run\ngates: fmt: passed\n");
+        let expected = serde_json::from_str::<Value>(SUCCESS.trim())
+            .ok()
+            .and_then(|d| d["result"].as_str().map(str::to_owned));
+        assert!(expected.is_some());
+        assert_eq!(final_message(&log), expected);
+        for out in [
+            "",
+            "not json\n",
+            "{\"type\":\"result\"}\n",
+            "{\"type\":\"result\",\"result\":\" \"}\n",
+        ] {
+            assert_eq!(final_message(out), None, "{out:?}");
+        }
     }
 
     #[test]

@@ -79,7 +79,11 @@ pub fn app(config: &Config, security: Security) -> (Router, AppState) {
     };
     let sources = source::registry(&repo);
     let security = Arc::new(security);
-    let shell = Shell::new(sources, security.csrf().to_owned());
+    let shell = Shell::new(
+        sources,
+        security.csrf().to_owned(),
+        source::project_name(&config.repo),
+    );
     let (events, _) = broadcast::channel(64);
     let state = AppState {
         shell: shell.clone(),

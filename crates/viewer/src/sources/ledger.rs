@@ -306,8 +306,9 @@ async fn groups_page(
             Err(r) => return r,
         };
         let q = filter.q.unwrap_or_default().to_lowercase();
+        // A rebase made when landing is the same attempt, not a candidate.
         let groups: Vec<_> = snap
-            .groups()
+            .groups_without(&[efficiency::REBASED_FROM])
             .into_iter()
             .filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q))
             .collect();
@@ -392,6 +393,12 @@ async fn group_page(
                                 span.muted { (fmt_time(rec.at)) " · " (rec.machine.as_str()) }
                                 @if let Op::Record(x) = &rec.op {
                                     @if let Some(ch) = &x.change_id { span.muted.mono { " · " (ch) } }
+                                    @if let Some(MetaValue::Text(orig)) = x.meta.get(efficiency::REBASED_FROM) {
+                                        " " span title="a rebase made when landing; not counted as an attempt" {
+                                            (chip("closed", "rebase of"))
+                                            " " a.mono href=(links::candidate_url(orig)) { (orig.get(..12).unwrap_or(orig)) }
+                                        }
+                                    }
                                 }
                             }
                         }

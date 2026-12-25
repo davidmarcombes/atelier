@@ -124,14 +124,43 @@ pub struct Query {
 }
 
 /// The combined verdict of one check on one tree: any `fail` fails it, else
-/// any `pass` passes it; `skip`/`error` alone say nothing. Independent of
-/// event order.
+/// any `pass` passes it, else any `skip` skips it; `error` alone says
+/// nothing. Independent of event order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Pass,
     Fail,
+    /// Deliberately not run (not applicable). Doesn't block, like a pass
+    /// (`gates-spec.md`: "skipped doesn't block").
+    Skip,
     None,
+}
+
+impl Verdict {
+    /// Precedence when combining attestations: fail > pass > skip > none.
+    fn rank(self) -> u8 {
+        match self {
+            Verdict::None => 0,
+            Verdict::Skip => 1,
+            Verdict::Pass => 2,
+            Verdict::Fail => 3,
+        }
+    }
+
+    fn of(o: Outcome) -> Verdict {
+        match o {
+            Outcome::Pass => Verdict::Pass,
+            Outcome::Fail => Verdict::Fail,
+            Outcome::Skip => Verdict::Skip,
+            Outcome::Error => Verdict::None,
+        }
+    }
+
+    /// A required check is satisfied by a pass or a skip.
+    pub fn satisfies(self) -> bool {
+        matches!(self, Verdict::Pass | Verdict::Skip)
+    }
 }
 
 /// One `record` event with everything derived about it.
@@ -149,7 +178,7 @@ pub struct Attempt {
     /// Each attested check's verdict on the tree.
     pub checks: BTreeMap<String, Verdict>,
     /// Some check was attested, none failed, at least one passed, and every
-    /// required check passed.
+    /// required check passed or was skipped.
     pub gates_passed: bool,
 }
 
@@ -280,11 +309,10 @@ pub fn attempts(events: &[Event], q: &Query) -> Vec<Attempt> {
                 .or_default()
                 .entry(a.check.clone())
                 .or_insert(Verdict::None);
-            *v = match (*v, a.outcome) {
-                (Verdict::Fail, _) | (_, Outcome::Fail) => Verdict::Fail,
-                (Verdict::Pass, _) | (_, Outcome::Pass) => Verdict::Pass,
-                _ => Verdict::None,
-            };
+            let new = Verdict::of(a.outcome);
+            if new.rank() > v.rank() {
+                *v = new;
+            }
         }
     }
     events
@@ -300,7 +328,7 @@ pub fn attempts(events: &[Event], q: &Query) -> Vec<Attempt> {
                 && checks.values().any(|v| *v == Verdict::Pass)
                 && q.require
                     .iter()
-                    .all(|c| checks.get(c) == Some(&Verdict::Pass));
+                    .all(|c| checks.get(c).is_some_and(|v| v.satisfies()));
             Attempt {
                 id: e.id,
                 at: e.at,
@@ -556,6 +584,39 @@ mod tests {
             ..Query::default()
         };
         assert!(compute(&sample(), &none).buckets.is_empty());
+    }
+
+    /// A required check that was skipped (not applicable) doesn't block,
+    /// whatever the order of its attestations; a skip alone isn't a pass.
+    #[test]
+    fn a_skipped_required_check_does_not_block() {
+        let q = Query {
+            require: vec!["test".into(), "config".into()],
+            ..Query::default()
+        };
+        let mut events = vec![
+            record(T1, "bug:1", &[]),
+            attest(T1, "test", Outcome::Pass),
+            attest(T1, "config", Outcome::Skip),
+            record(T2, "bug:1", &[]),
+            attest(T2, "config", Outcome::Skip),
+            attest(T2, "test", Outcome::Skip),
+            record(T3, "bug:1", &[]),
+            attest(T3, "test", Outcome::Pass),
+            attest(T3, "config", Outcome::Skip),
+            attest(T3, "config", Outcome::Fail),
+        ];
+        let a = attempts(&events, &q);
+        assert_eq!(a[0].checks["config"], Verdict::Skip);
+        assert!(a[0].gates_passed);
+        assert!(!a[1].gates_passed, "only skips: nothing passed");
+        assert_eq!(a[2].checks["config"], Verdict::Fail);
+        assert!(!a[2].gates_passed);
+        // Order doesn't matter: a pass after a skip is a pass.
+        events.push(attest(T2, "test", Outcome::Pass));
+        let a = attempts(&events, &q);
+        assert_eq!(a[1].checks["test"], Verdict::Pass);
+        assert!(a[1].gates_passed);
     }
 
     #[test]

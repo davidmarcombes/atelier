@@ -338,10 +338,11 @@ interpret the key.
   the key lands in the `null` bucket. No `--by`: one bucket. Buckets sort by
   key, `null` first.
 - Per bucket: `candidates`, `with_gates` (some check attested), `gates_passed`
-  (no check failed, at least one passed and every `--require` check passed),
+  (no check failed, at least one passed and every `--require` check passed
+  or was skipped: a skipped gate doesn't block, `gates-spec.md`),
   `promoted`, `deleted`, `conflict`. A check's verdict is fail if any of its
-  attests is `fail` or `error`, else pass if any is `pass`, so it doesn't
-  depend on event order.
+  attests is `fail`, else pass if any is `pass`, else skip if any is
+  `skip`; `error` alone says nothing. It doesn't depend on event order.
 - Aggregates: `--sum`, `--mean`, `--median` (mean of the two middle values),
   `--p90` (nearest rank), each repeatable, over `EXPR` = `key[+key..]`.
   Output order: sums, means, medians, p90s, each in command-line order. Each

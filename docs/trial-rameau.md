@@ -6,9 +6,12 @@ and a first idea for a fix.
 
 The project was rameau (`E:\code\rameau`), a genealogy viewer and editor in
 Rust and Tauri with a plain HTML/JS front end. It was set up with
-`atelier init --stack rust`. There were 12 issues and 13 jobs; every job
-passed its gates. Agents cost about $5.10 in total. One candidate was
-rejected because of a conflict. The human fixed one bug by hand.
+`atelier init --stack rust`. The first day had 12 issues and 13 jobs
+(about $5.10); by 2026-12-25 there were 34 closed issues. Every job passed
+its gates. The 24 jobs whose logs were still on disk cost $12.07 in total.
+One candidate was rejected because of a conflict. The human fixed one bug
+by hand; two bugs that passed gates and review were fixed by later jobs
+(items 23 and 24).
 
 ## Blocking or costly
 
@@ -135,6 +138,33 @@ rejected because of a conflict. The human fixed one bug by hand.
     the refs are watched. Lesson: nothing tested the viewer against a real
     git-bug repository with a browser open.
 
+22. **`tests-touched` misses unit tests.** The Rust profile's paths are
+    `tests/**`, `**/tests/**` and `benches/**`, but rameau's tests are
+    `#[cfg(test)]` modules in `src/`. A job changed four existing
+    assertions (`12` became `13` after adding a fixture person), and the
+    gate passed. The change was legitimate, but the gate would have passed
+    a weakened assertion just the same.
+    *Fix:* for Rust, look at removed lines inside `#[cfg(test)]` modules
+    (or `#[test]` functions), not only at paths.
+
+23. **Gates and review passed a crash on French text.** A job added
+    bare-URL linking to rameau's Markdown renderer. It sliced strings by
+    byte (`rest[1..]`), which panics when a text node starts with `é`.
+    Its tests used ASCII only; the gates passed and I approved it. The
+    user's app crashed on the first image page with accented text.
+    *Fix:* for code that walks strings by index, the review rule or a
+    gate should ask for a no-panic test over non-ASCII input (or the
+    stack profile should run a short fuzz pass when such code changes).
+
+24. **UI behaviour has no gate.** A job built the fan chart's click as
+    "open the person page" when the issue said "recentre the wheel". All
+    JS, no test could see it, and I missed it in review; the user found
+    it. Same root as item 2.
+
+25. **The auto-mode classifier refused one `atelier land`** with an
+    unrelated reason, after dozens of identical lands had gone through.
+    The user had to approve it by hand.
+
 ## What worked
 
 - `init` on a new Rust project: everything in one run, plus the next
@@ -146,5 +176,5 @@ rejected because of a conflict. The human fixed one bug by hand.
   tests for path escapes and sanitization.
 - `land` rebasing and re-gating when `main` had moved, when there was no
   conflict.
-- Cost: $0.23 to $0.82 per issue with Sonnet, and 1.5 to 6 minutes of
+- Cost: $0.17 to $1.02 per issue with Sonnet, and 1.5 to 6 minutes of
   agent time.

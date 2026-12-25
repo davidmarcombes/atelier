@@ -4,6 +4,9 @@ atelier's own work list. atelier can't track itself with `issues` yet: its
 repository is SHA-256 and git-bug only supports SHA-1 (ADR 0025). Move these
 to `issues` once that works.
 
+**Status (2026-12-25): all seven are implemented** (ADRs 0044–0046,
+0048–0051, all Proposed). Keep the list as the record until the next trial.
+
 Each item has a priority (0 most urgent to 3) and what blocks it. Source:
 `docs/trial-rameau.md`, whose item numbers are quoted.
 

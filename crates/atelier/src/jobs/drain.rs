@@ -118,6 +118,18 @@ pub fn drain(root: &Path, req: &DrainRequest, progress: &dyn Fn(&str, &str)) -> 
             "drain",
             &format!("issue {} (job {})", short(&issue), job.id),
         );
+        // As `atelier run`: once per project and harness on the terminal;
+        // every job logs it, and `atelier doctor` lists it.
+        if !harness.sandboxed() && rt.first_notice(&format!("unsandboxed-{}", harness.name)) {
+            progress(
+                "unsandboxed",
+                &format!(
+                    "worker is NOT sandboxed: harness `{}` has an empty sandbox.wrap \
+                     (shown once for this project; `atelier doctor` lists it)",
+                    harness.name
+                ),
+            );
+        }
         let result = execute(&rt, &harness, &mut job, progress)?;
         let outcome = result.outcome;
         jobs.push(result);

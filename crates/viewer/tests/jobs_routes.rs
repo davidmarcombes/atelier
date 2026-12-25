@@ -37,6 +37,7 @@ fn job(id: &str, issue: &str) -> Job {
             keep_workspace: false,
             detach: true,
             revise: None,
+            no_install: false,
         },
         issue: Some(IssueInfo {
             id: format!("{issue}000000"),
@@ -66,6 +67,8 @@ fn job(id: &str, issue: &str) -> Job {
             message: None,
         }],
         outcome: None,
+        env: std::collections::BTreeMap::new(),
+        private_paths: vec![],
     }
 }
 
@@ -106,6 +109,9 @@ fn jobs_fixture(repo: &Repo) -> (String, String) {
             kept: false,
         },
         summary: "gates passed on bf2f05b9".into(),
+        final_message: None,
+        permission_denials: None,
+        reviewer: None,
         warnings: vec![],
         finished: OffsetDateTime::now_utc(),
     })

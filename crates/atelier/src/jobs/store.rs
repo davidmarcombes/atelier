@@ -482,10 +482,14 @@ impl Runtime {
         Ok(Some(text.to_owned()))
     }
 
-    /// The agent's final message (`usage::final_message`), from the end
-    /// of the job's `out.log` (its last 1 MiB). `None` without one.
+    /// The agent's final message: the one `result.json` keeps, else
+    /// `usage::final_message` on the end of the job's `out.log` (its last
+    /// 1 MiB, for jobs from before results kept it). `None` without one.
     pub fn final_message(&self, id: &str) -> Result<Option<String>> {
         const TAIL: u64 = 1024 * 1024;
+        if let Some(m) = self.load_result(id)?.and_then(|r| r.final_message) {
+            return Ok(Some(m));
+        }
         Ok(self
             .log_tail(id, TAIL)?
             .and_then(|t| crate::usage::final_message(&t)))

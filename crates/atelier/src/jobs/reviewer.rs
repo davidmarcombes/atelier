@@ -457,6 +457,12 @@ fn spawn(
         host_workspace,
         model: model.to_owned(),
         job_id: job.id.clone(),
+        // The reviewer reads the workspace like the worker: same denials.
+        private_paths: job
+            .private_paths
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
     };
     let inv = h.invocation(&vars)?;
     let log = ctx.rt.file(&job.id, LOG_FILE);
@@ -466,6 +472,7 @@ fn spawn(
         argv: &inv.argv,
         env: &inv.env,
         env_remove: &inv.env_remove,
+        env_keep: &inv.env_keep,
         stdin: inv.stdin.as_deref(),
         stdout: &log,
         stderr: &log,

@@ -533,6 +533,113 @@ pub fn repo(root: &Path, profiles: &Profiles, runner: &Runner) -> Vec<Check> {
     out
 }
 
+/// [`private_paths`] for the project at `root`, with its default harness.
+pub fn project_private_paths(
+    root: &Path,
+    harnesses: Option<&crate::harness::Harnesses>,
+) -> Vec<Check> {
+    let Ok(Some(p)) = ProjectToml::read(root) else {
+        return Vec::new();
+    };
+    let default = p
+        .jobs
+        .as_ref()
+        .and_then(|j| j.harness.clone())
+        .or_else(|| crate::config::read().ok().and_then(|c| c.jobs.harness));
+    private_paths(&p, default.as_deref(), harnesses)
+}
+
+/// The project's `private_paths` (area `repo`): each one absolute here,
+/// and the default harness (`[jobs] harness`, else the user config's)
+/// passing every one to its agent as deny rules. No private paths, no
+/// check.
+pub fn private_paths(
+    project: &ProjectToml,
+    default_harness: Option<&str>,
+    harnesses: Option<&crate::harness::Harnesses>,
+) -> Vec<Check> {
+    if project.private_paths.is_empty() {
+        return Vec::new();
+    }
+    let name = "private paths";
+    let (paths, skipped) = project.private_paths();
+    let mut out: Vec<Check> = skipped
+        .into_iter()
+        .map(|w| Check::new("repo", name, Level::Warn, w))
+        .collect();
+    for p in paths.iter().filter(|p| !p.exists()) {
+        out.push(
+            Check::new(
+                "repo",
+                name,
+                Level::Warn,
+                format!("{} doesn't exist here", p.display()),
+            )
+            .fix("check the path in .atelier/project.toml"),
+        );
+    }
+    let Some(h) = default_harness.and_then(|n| harnesses?.get(n).ok()) else {
+        out.push(
+            Check::new(
+                "repo",
+                name,
+                Level::Warn,
+                "no default harness to check: the one `atelier run --harness` names must deny them",
+            )
+            .fix("atelier setup --harness <name>, or [jobs] harness in .atelier/project.toml"),
+        );
+        return out;
+    };
+    if !h.denies_private_paths() {
+        out.push(
+            Check::new(
+                "repo",
+                name,
+                Level::Error,
+                format!(
+                    "harness `{}` has no private_path_args: `atelier run` refuses it here",
+                    h.name
+                ),
+            )
+            .fix("use a harness profile that denies private paths (docs/harness-spec.md)"),
+        );
+        return out;
+    }
+    let args = h.private_args(&paths).unwrap_or_default();
+    let missing: Vec<String> = paths
+        .iter()
+        .map(|p| crate::harness::path_forms(p))
+        .filter(|(path, posix)| !args.iter().any(|a| a.contains(path) || a.contains(posix)))
+        .map(|(path, _)| path)
+        .collect();
+    out.push(if missing.is_empty() {
+        Check::new(
+            "repo",
+            name,
+            Level::Ok,
+            format!(
+                "{} denied to harness `{}`'s agent ({} rules)",
+                paths.len(),
+                h.name,
+                args.len()
+            ),
+        )
+    } else {
+        Check::new(
+            "repo",
+            name,
+            Level::Error,
+            format!(
+                "harness `{}`'s private_path_args don't name {}",
+                h.name,
+                missing.join(", ")
+            ),
+        )
+        .fix("put {path} or {posix_path} in each of its private_path_args")
+    });
+    out
+}
+
 /// Split an init argv into the subcommand path and the flags it uses:
 /// `uv init --vcs none` → (`[init]`, `[--vcs]`).
 pub fn init_flags(init: &[String]) -> (Vec<String>, Vec<String>) {
@@ -628,6 +735,47 @@ pub fn profile_flags(profile: &Profile, runner: &Runner, dir: &Path) -> Check {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_paths_are_checked_against_the_default_harness() {
+        use crate::harness::Harnesses;
+        let base = std::env::temp_dir().join(format!("atelier-doctor-pp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let hdir = base.join(crate::harness::PROJECT_DIR);
+        std::fs::create_dir_all(&hdir).unwrap();
+        std::fs::write(
+            hdir.join("plain.toml"),
+            "name = \"plain\"\nagent = \"a\"\nversion_cmd = [\"a\"]\nargv = [\"a\"]\n\
+             timeout_s = 1\ndefault_model = \"m\"\nusage = \"none\"\nsandbox = { wrap = [] }\n",
+        )
+        .unwrap();
+        let all = Harnesses::load(Some(&base), None).unwrap();
+        let text = format!(
+            "version = 1\nstack = \"none\"\natelier_version = \"0\"\ninitialized = \"x\"\n\
+             private_paths = [{}]\n[profile]\nsource = \"builtin\"\nhash = \"h\"\n",
+            toml_edit::Value::from(base.display().to_string().as_str())
+        );
+        let project = ProjectToml::parse(&text).unwrap();
+        let level = |h: Option<&str>| {
+            private_paths(&project, h, Some(&all))
+                .iter()
+                .map(|c| c.level)
+                .collect::<Vec<_>>()
+        };
+        // Every built-in profile denies them.
+        let builtin = all
+            .all()
+            .find(|h| h.source == crate::harness::Source::Builtin)
+            .unwrap()
+            .name
+            .clone();
+        assert_eq!(level(Some(&builtin)), [Level::Ok]);
+        assert_eq!(level(Some("plain")), [Level::Error]);
+        assert_eq!(level(None), [Level::Warn]);
+        let none = ProjectToml::parse(&text.replace("private_paths", "# private_paths")).unwrap();
+        assert!(private_paths(&none, Some("plain"), Some(&all)).is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn splits_init_commands() {

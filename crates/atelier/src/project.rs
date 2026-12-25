@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,10 @@ pub struct ProjectToml {
     /// Date of the first `atelier init` (UTC, `YYYY-MM-DD`).
     pub initialized: String,
     pub profile: ProfileRef,
+    /// Paths no agent job may read or edit (absolute, or `~/…`); written by
+    /// hand. `atelier run` passes them to the agent as deny rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_paths: Vec<String>,
     /// Defaults for `atelier run`; optional, written by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs: Option<JobsConfig>,
@@ -78,6 +82,11 @@ impl ProjectToml {
     pub fn parse(text: &str) -> Result<ProjectToml> {
         let p: ProjectToml = toml_edit::de::from_str(text)
             .map_err(|e| Error::Environment(format!("{PROJECT}: {e}")))?;
+        if let Some(bad) = p.private_paths.iter().find(|s| !private_form(s)) {
+            return Err(Error::Environment(format!(
+                "{PROJECT}: private_paths: `{bad}` must be absolute or start with `~/`"
+            )));
+        }
         if let Some(j) = &p.jobs {
             crate::jobs::check_env(&j.env)
                 .map_err(|m| Error::Environment(format!("{PROJECT}: [jobs] env: {m}")))?;
@@ -99,6 +108,48 @@ impl ProjectToml {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).ctx(|| format!("reading {}", path.display())),
         }
+    }
+}
+
+/// `~`, `~/…`, or absolute on some OS (`/…`, `\\…`, `C:/…`, `C:\…`):
+/// project.toml is shared, so a path for another OS isn't an error here.
+fn private_form(s: &str) -> bool {
+    let b = s.as_bytes();
+    s == "~"
+        || s.starts_with("~/")
+        || s.starts_with("~\\")
+        || s.starts_with('/')
+        || s.starts_with("\\\\")
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
+impl ProjectToml {
+    /// `private_paths` as absolute paths on this machine (`~` is `HOME`,
+    /// else `USERPROFILE`), and a warning for each that isn't one here (a
+    /// path written for another OS, or no home directory).
+    pub fn private_paths(&self) -> (Vec<PathBuf>, Vec<String>) {
+        let home = crate::profile::home_dir();
+        let mut paths = Vec::new();
+        let mut warnings = Vec::new();
+        for s in &self.private_paths {
+            let p = match s.strip_prefix('~') {
+                Some(rest) => home
+                    .as_ref()
+                    .map(|h| h.join(rest.trim_start_matches(['/', '\\']))),
+                None => Some(PathBuf::from(s)),
+            };
+            match p {
+                Some(p) if p.is_absolute() => paths.push(p),
+                _ => warnings.push(format!(
+                    "private path `{s}` is not an absolute path on this machine ({}); skipped",
+                    std::env::consts::OS
+                )),
+            }
+        }
+        (paths, warnings)
     }
 }
 
@@ -138,6 +189,7 @@ mod tests {
                 source: "builtin".into(),
                 hash: "sha256:00".into(),
             },
+            private_paths: Vec::new(),
             jobs: None,
         };
         assert_eq!(ProjectToml::parse(&p.to_toml()).unwrap(), p);
@@ -172,6 +224,20 @@ mod tests {
         assert!(ProjectToml::parse(&extra).is_err());
         assert!(ProjectToml::parse(&p.to_toml().replace("version = 1", "version = 2")).is_err());
         assert_eq!(today().len(), 10);
+        let private = |list: &str| {
+            ProjectToml::parse(&p.to_toml().replace(
+                "\n[profile]",
+                &format!("\nprivate_paths = {list}\n[profile]"),
+            ))
+        };
+        let ok = private(r#"["~/Documents/tree", "/srv/x", 'C:\data', "D:/y"]"#).unwrap();
+        let (paths, warnings) = ok.private_paths();
+        assert!(paths.iter().all(|p| p.is_absolute()), "{paths:?}");
+        // Two of the four are another OS's absolute paths.
+        assert_eq!(paths.len() + warnings.len(), 4);
+        assert!(paths[0].ends_with("Documents/tree") || paths[0].ends_with("Documents\\tree"));
+        assert!(private(r#"["relative/dir"]"#).is_err());
+        assert!(private(r#"["~user/x"]"#).is_err());
         assert!(now().ends_with('Z'));
     }
 }

@@ -903,6 +903,7 @@ impl Cli {
         let mut in_use = Vec::new();
         if let Some(root) = &root {
             checks.extend(doctor::repo(root, &profiles, &runner));
+            checks.extend(doctor::project_private_paths(root, harnesses.as_ref()));
             if let Ok(Some(p)) = crate::project::ProjectToml::read(root)
                 && let Ok(prof) = profiles.get(&p.stack)
             {

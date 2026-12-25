@@ -34,6 +34,7 @@ cwd = "{workspace}"            # optional; this is the default
 env = { }                      # extra variables; never put secrets here
 env_remove = ["CLAUDE*", "ANTHROPIC*"]   # optional; trailing * = prefix
 env_keep = ["CLAUDE_CONFIG_DIR"]         # optional: exceptions to env_remove
+private_path_args = ["Read(/{posix_path}/**)"]  # optional: per private path, at {private_paths}
 timeout_s = 3600               # > 0
 default_model = "sonnet"       # used without --model
 usage = "claude-code-json"     # a parser id below, or "none"
@@ -130,6 +131,39 @@ candidate), so the list is the one a human last approved: `.claude/**` is
 
 This steers the agent; it isolates nothing. `cargo test` runs code the
 agent wrote, as you. Isolation is `sandbox.wrap`.
+
+## Private paths
+
+A project's `private_paths` (`atelier-spec.md` §4, project.toml) are
+denied to the agent in the agent's own terms, so the format stays in the
+profile [0046]:
+
+- `private_path_args`: arguments to pass for one private path, with
+  `{path}` (absolute, `/`-separated: `C:/Users/me/tree`) and `{posix_path}`
+  (`/c/Users/me/tree` on Windows, the same as `{path}` elsewhere), without
+  a trailing separator. No other placeholder.
+- An `argv` or `sandbox.wrap` element that is exactly `{private_paths}`
+  becomes `private_path_args` once per private path, in order, and nothing
+  without private paths. Anywhere else `{private_paths}` is an unknown
+  placeholder. The two go together: one without the other fails with
+  `invalid-harness` when the profile is loaded.
+- A profile without them can't run on a project that has private paths:
+  `atelier run` fails with `invalid-harness`, and `doctor` reports it.
+
+The built-in Claude Code profiles put `{private_paths}` in their
+`--disallowedTools` list, with
+
+```toml
+private_path_args = ["Read(/{posix_path})", "Read(/{posix_path}/**)",
+                     "Edit(/{posix_path})", "Edit(/{posix_path}/**)"]
+```
+
+Claude Code reads a rule path starting with `//` as absolute and matches
+Windows paths in POSIX form, so `C:\Users\me\tree` becomes
+`Read(//c/Users/me/tree/**)`. `Read` rules also cover Grep and Glob, `Edit`
+rules every file-writing tool. A refused call shows up in the result's
+`permission_denials` in `out.log`. Like every rule list, this steers; it
+doesn't isolate (see "Permissions").
 
 ## Placeholders
 

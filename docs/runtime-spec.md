@@ -102,6 +102,7 @@ stops its issue, and removes its directory and workspace.
   "base": "8f17b404c909a9e1b86fd85b9cb4baf457fdcae0",
   "workspace": "../shop-ws/20261218-154123-3b24",
   "env": { "CARGO_TARGET_DIR": "/home/me/src/shop/.git/atelier/cache/cargo-target" },
+  "private_paths": ["/home/me/Documents/family-tree"],
   "pid": 39756,
   "agent_pid": 39770,
   "created": "2026-12-18T15:41:23.650Z",
@@ -121,7 +122,9 @@ A revision job (`atelier revise`, `review-spec.md` §5.2) also has
 instead of `base`, the record carries `revises = <tree>`, and leaving the
 tree unchanged is `no-change`.
 `env` holds the job variables, resolved when the job is created; absent
-when there are none. `workspace` is computed when the job is created; `issue`, `harness.key` and
+when there are none. `private_paths` holds the project's private paths as
+`prepare` resolved them (absolute, `/`-separated), which the agent is
+denied; absent when there are none. `workspace` is computed when the job is created; `issue`, `harness.key` and
 `base` are `null` until `prepare` has resolved them. `agent_pid` is set only while the agent runs (on unix it is also its
 process group; on Windows its tree is the Job Object
 `atelier-<job-id>-child`). `stage` is one of `prepare`, `prompt`, `agent`, `snapshot`,

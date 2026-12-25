@@ -114,6 +114,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             available: all.names(),
         })?;
     let h = all.get(&name)?.clone();
+    refuse_unprotected(project.as_ref(), &h)?;
     let prompt_file = prompt_file(root, req.prompt_file.as_deref())?;
     let spec = JobSpec {
         issue: req.issue.clone(),
@@ -177,6 +178,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
             base: None,
             workspace: store::portable(root, &path),
             env: env.clone(),
+            private_paths: Vec::new(),
             pid: None,
             agent_pid: None,
             created: now,
@@ -188,6 +190,20 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         }
     })?;
     Ok((rt, h, job))
+}
+
+/// A project with private paths runs only harnesses that deny them.
+fn refuse_unprotected(project: Option<&ProjectToml>, h: &Harness) -> Result<()> {
+    if project.is_some_and(|p| !p.private_paths.is_empty()) && !h.denies_private_paths() {
+        return Err(Error::InvalidHarness {
+            name: h.name.clone(),
+            message: "the project has private_paths, but this profile has no \
+                      private_path_args to deny them to its agent; use a profile that has \
+                      (docs/harness-spec.md, \"Private paths\")"
+                .into(),
+        });
+    }
+    Ok(())
 }
 
 /// `--prompt-file`, checked, as stored in the job (repository-relative).

@@ -114,7 +114,8 @@ fn runs(name: &str, arg: &str) -> bool {
 const FAKE_PROFILE: &str = r#"name = "fake"
 agent = "fake-agent"
 version_cmd = ["AGENT", "--version"]
-argv = ["AGENT", "{job_id}"]
+argv = ["AGENT", "{job_id}", "{private_paths}"]
+private_path_args = ["deny:{path}", "posix:{posix_path}"]
 stdin = "{prompt_file}"
 cwd = "{workspace}"
 env = { FAKE_JOB = "{job_id}" }
@@ -533,6 +534,65 @@ fn jobs_share_a_build_cache_and_warn_once() {
     // Every job still logs it.
     let events = std::fs::read_to_string(env.runtime().join("events.jsonl")).unwrap();
     assert_eq!(events.matches("\"unsandboxed\"").count(), 2, "{events}");
+}
+
+/// The project's private paths reach the agent as its profile's deny
+/// arguments; a profile that can't deny them is refused.
+#[test]
+fn private_paths_are_denied_to_the_agent() {
+    let Some(env) = setup("private", 60) else {
+        return;
+    };
+    let slashed = |p: &Path| p.display().to_string().replace('\\', "/");
+    let secret = env.root.join("family tree");
+    std::fs::create_dir_all(&secret).unwrap();
+    let home = env.root.join("home");
+    project_toml(
+        &env,
+        "none",
+        &format!("private_paths = ['{}', \"~/notes\"]", secret.display()),
+    );
+    let home_s = home.to_str().unwrap();
+    let vars = [
+        ("HOME", home_s),
+        ("USERPROFILE", home_s),
+        ("FAKE_GATES_MODE", "fail"),
+    ];
+    let (code, doc) = env.run(&[], &vars);
+    assert_eq!(code, 7, "{doc:#}");
+    let id = doc["result"]["job"].as_str().unwrap();
+    let log = std::fs::read_to_string(env.job_file(id, "out.log")).unwrap();
+    let notes = slashed(&home.join("notes"));
+    for arg in [
+        format!("deny:{}", slashed(&secret)),
+        format!("deny:{notes}"),
+    ] {
+        assert!(log.contains(&format!("\"{arg}\"")), "{arg} not in {log}");
+    }
+    assert!(log.contains("\"posix:/"), "{log}");
+    let job = job_json(&env, id);
+    assert_eq!(job["private_paths"].as_array().unwrap().len(), 2, "{job:#}");
+
+    std::fs::write(
+        env.root.join("xdg/atelier/harnesses/plain.toml"),
+        std::fs::read_to_string(env.root.join("xdg/atelier/harnesses/fake.toml"))
+            .unwrap()
+            .replace("name = \"fake\"", "name = \"plain\"")
+            .replace(", \"{private_paths}\"", "")
+            .replace(
+                "private_path_args = [\"deny:{path}\", \"posix:{posix_path}\"]\n",
+                "",
+            ),
+    )
+    .unwrap();
+    let r = env.atelier(&["--json", "run", &env.issue, "--harness", "plain"], &vars);
+    assert_ne!(r.code, 0, "{}", r.stdout);
+    let err = &r.json()["error"];
+    assert_eq!(err["kind"], "invalid-harness", "{err}");
+    assert!(
+        err["message"].as_str().unwrap().contains("private_paths"),
+        "{err}"
+    );
 }
 
 #[test]

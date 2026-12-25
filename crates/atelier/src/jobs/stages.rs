@@ -258,6 +258,17 @@ fn prepare(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Sto
         )));
     };
     job.base = Some((*base).to_owned());
+    if let Some(p) = crate::project::ProjectToml::read(root).map_err(|e| fail(e.to_string()))? {
+        let (paths, warnings) = p.private_paths();
+        job.private_paths = paths
+            .iter()
+            .map(|p| crate::harness::path_forms(p).0)
+            .collect();
+        for w in warnings {
+            (ctx.progress)("private-paths", &w);
+            found.warnings.push(w);
+        }
+    }
 
     let api = doctor::issues_api(root);
     let graph = api.load().map_err(|e| fail(format!("issues: {e}")))?;
@@ -395,6 +406,7 @@ fn agent(ctx: &Ctx<'_>, job: &mut Job, found: &mut Found) -> Result<Option<Stop>
         host_workspace,
         model: job.model.clone(),
         job_id: job.id.clone(),
+        private_paths: job.private_paths.iter().map(PathBuf::from).collect(),
     };
     let inv = h.invocation(&vars).map_err(fail)?;
     let env = agent_env(job, h, &inv.env);

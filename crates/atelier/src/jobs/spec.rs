@@ -173,6 +173,10 @@ pub struct Job {
     /// the stack's `job_env` and the project's `[jobs] env`, resolved.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// The project's private paths, absolute here and `/`-separated, as
+    /// `prepare` resolved them; the agent is denied them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_paths: Vec<String>,
     /// The process running the job (`atelier run` or `__job-exec`).
     pub pid: Option<u32>,
     /// The agent's process (and, on unix, process group) while it runs.

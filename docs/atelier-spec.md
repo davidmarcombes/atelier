@@ -4,7 +4,7 @@
 > 0036 (jobs), 0042 (setup and the user config), 0043 (init's identity and
 > base bookmark), 0044 (setup papercuts: jj settings, tool directories,
 > agent environment, the unsandboxed warning), 0045 (job variables, a
-> shared build cache).
+> shared build cache), 0046 (private paths).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -325,11 +325,25 @@ version = 1
 stack = "rust"
 atelier_version = "0.1.0"
 initialized = "2026-12-18"
+private_paths = ["~/Documents/family-tree"]   # optional, by hand: see below
 
 [profile]
 source = "builtin"          # or "user"
 hash = "sha256:…"
 ```
+
+**`private_paths`** [0046] (optional, written by hand) lists files or
+directories no agent job may read or edit: each absolute or starting with
+`~/` (`HOME`, else `USERPROFILE`). A relative path is an error. The file is
+shared, so a path that isn't absolute on this machine (a Windows path on
+Linux) is skipped with a warning. `atelier run` refuses (`invalid-harness`)
+a harness profile without `private_path_args`; otherwise `prepare` resolves
+the paths into `job.json` (`private_paths`) and the agent stage passes them
+to the agent as the profile's deny rules, covering each path and
+everything under it (`harness-spec.md`, "Private paths"). The rules steer
+the agent's own file tools; a command the project allows (`cargo test`)
+could still read the path, and only `sandbox.wrap` isolates. A denied
+attempt is a permission denial in the agent's output (`out.log`).
 
 ## 5. `doctor`
 
@@ -347,7 +361,11 @@ for anything not ok. Exit 1 if any check is an error.
 - **repo** (when in a repository): jj colocated with git; ledger initialised;
   a git-bug identity; `mise.toml` trusted and its tools installed;
   `project.toml` readable, its profile still present, from the same source,
-  with the same hash.
+  with the same hash; with `private_paths`, `private paths`: each absolute
+  and existing here (warnings), and the default harness (`[jobs] harness`,
+  else the user config's) passing every one to its agent (an error when
+  its profile has no `private_path_args`, so `run` would refuse it; a
+  warning when there is no default harness to check).
 - **profile**: each init flag of the stack in use still appears in
   `mise exec -- <tool> <subcommand> --help` (`--profiles`: every profile).
   Tools are not auto-installed for this check.

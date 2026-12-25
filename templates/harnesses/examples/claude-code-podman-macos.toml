@@ -21,8 +21,19 @@ argv = [
   "Bash(jj git:*)", "Bash(jj bookmark:*)", "Bash(jj workspace:*)",
   # The whole PowerShell tool (Windows): its prefix rules don't match.
   "PowerShell",
+  # The project's private_paths: private_path_args below, once per path.
+  "{private_paths}",
   # An option after the list ends it (--disallowedTools takes many values).
   "--no-session-persistence",
+]
+# Deny rules for one private path, the path itself and everything under it.
+# Claude Code reads `//` as the filesystem root and matches Windows paths
+# in POSIX form (C:\x is /c/x), hence /{posix_path}. Read rules also cover
+# Grep and Glob. Bash commands the project allows (cargo test) aren't
+# covered: this steers the agent, it isolates nothing.
+private_path_args = [
+  "Read(/{posix_path})", "Read(/{posix_path}/**)",
+  "Edit(/{posix_path})", "Edit(/{posix_path}/**)",
 ]
 stdin = "{prompt_file}"
 cwd = "{workspace}"

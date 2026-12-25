@@ -20,6 +20,13 @@ use crate::{Error, IoContext, Result, usage};
 /// `sandbox.wrap`.
 pub const PLACEHOLDERS: [&str; 4] = ["prompt_file", "workspace", "model", "job_id"];
 
+/// An `argv` or `sandbox.wrap` element that expands to `private_path_args`
+/// once per private path (none without private paths).
+pub const PRIVATE_PATHS: &str = "{private_paths}";
+
+/// Placeholders allowed in `private_path_args`.
+pub const PATH_PLACEHOLDERS: [&str; 2] = ["path", "posix_path"];
+
 /// Directory of project profiles, relative to the repository root.
 pub const PROJECT_DIR: &str = ".atelier/harnesses";
 
@@ -40,6 +47,8 @@ struct HarnessFile {
     env_remove: Vec<String>,
     #[serde(default)]
     env_keep: Vec<String>,
+    #[serde(default)]
+    private_path_args: Vec<String>,
     timeout_s: u64,
     default_model: String,
     usage: String,
@@ -92,6 +101,9 @@ pub struct Harness {
     pub env_remove: Vec<String>,
     /// Exceptions to `env_remove`: variables kept although it matches them.
     pub env_keep: Vec<String>,
+    /// What `{private_paths}` becomes per private path: the agent's own
+    /// deny rules, with `{path}` and `{posix_path}`.
+    pub private_path_args: Vec<String>,
     pub timeout_s: u64,
     pub default_model: String,
     pub usage: String,
@@ -118,6 +130,8 @@ pub struct Vars {
     pub host_workspace: String,
     pub model: String,
     pub job_id: String,
+    /// The project's private paths, absolute on this machine.
+    pub private_paths: Vec<PathBuf>,
 }
 
 impl Vars {
@@ -147,6 +161,58 @@ pub struct Invocation {
 /// Replace `{name}` placeholders in one string. `{{` and `}}` are literal
 /// braces. With `vars` `None`, only checks that every placeholder is known.
 pub fn substitute(s: &str, vars: Option<&Vars>) -> std::result::Result<String, String> {
+    fill(s, &PLACEHOLDERS, &|name| vars.and_then(|v| v.get(name)))
+}
+
+/// A private path as `{path}` (absolute, `/`-separated: `C:/Users/me/x`)
+/// and `{posix_path}` (`/c/Users/me/x` on Windows, the same elsewhere),
+/// without a trailing separator.
+pub fn path_forms(p: &Path) -> (String, String) {
+    let native = p.display().to_string();
+    let slashed = if cfg!(windows) {
+        native.replace('\\', "/")
+    } else {
+        native
+    };
+    let slashed = match slashed.trim_end_matches('/') {
+        "" => "/".to_owned(),
+        s => s.to_owned(),
+    };
+    let posix = match slashed.as_bytes() {
+        [d, b':', rest @ ..] if d.is_ascii_alphabetic() => format!(
+            "/{}{}",
+            char::from(d.to_ascii_lowercase()),
+            String::from_utf8_lossy(rest)
+        ),
+        _ => slashed.clone(),
+    };
+    (slashed, posix)
+}
+
+/// `private_path_args` for each of `paths`, in order.
+fn private_args(
+    templates: &[String],
+    paths: &[PathBuf],
+) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let (path, posix) = path_forms(p);
+        for t in templates {
+            out.push(fill(t, &PATH_PLACEHOLDERS, &|name| match name {
+                "path" => Some(path.as_str()),
+                "posix_path" => Some(posix.as_str()),
+                _ => None,
+            })?);
+        }
+    }
+    Ok(out)
+}
+
+fn fill<'a>(
+    s: &str,
+    known: &[&str],
+    value: &dyn Fn(&str) -> Option<&'a str>,
+) -> std::result::Result<String, String> {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -168,13 +234,13 @@ pub fn substitute(s: &str, vars: Option<&Vars>) -> std::result::Result<String, S
                         None => return Err(format!("unclosed `{{` in `{s}`")),
                     }
                 }
-                if !PLACEHOLDERS.contains(&name.as_str()) {
+                if !known.contains(&name.as_str()) {
                     return Err(format!(
                         "unknown placeholder `{{{name}}}` in `{s}` (known: {})",
-                        PLACEHOLDERS.join(", ")
+                        known.join(", ")
                     ));
                 }
-                if let Some(v) = vars.and_then(|v| v.get(&name)) {
+                if let Some(v) = value(&name) {
                     out.push_str(v);
                 }
             }
@@ -240,6 +306,26 @@ fn check_roots(s: &SandboxFile) -> std::result::Result<(), String> {
     }
 }
 
+/// `private_path_args` take `{path}` and `{posix_path}` only, and go with
+/// a `{private_paths}` element in `argv` or `sandbox.wrap`.
+fn check_private(f: &HarnessFile) -> std::result::Result<(), String> {
+    for t in &f.private_path_args {
+        fill(t, &PATH_PLACEHOLDERS, &|_| None)?;
+    }
+    let expands = f
+        .argv
+        .iter()
+        .chain(&f.sandbox.wrap)
+        .any(|a| a == PRIVATE_PATHS);
+    if expands == f.private_path_args.is_empty() {
+        return Err(format!(
+            "private_path_args and a `{PRIVATE_PATHS}` element in argv (or sandbox.wrap) \
+             go together: one says what to pass per private path, the other where"
+        ));
+    }
+    Ok(())
+}
+
 /// Parse and validate one profile; `stem` is its file name without `.toml`.
 pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
     let bad = |message: String| Error::InvalidHarness {
@@ -293,6 +379,7 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
         .argv
         .iter()
         .chain(&f.sandbox.wrap)
+        .filter(|a| *a != PRIVATE_PATHS)
         .chain(f.stdin.iter())
         .chain(std::iter::once(&f.cwd))
         .chain(f.env.values());
@@ -300,6 +387,7 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
         substitute(s, None).map_err(bad)?;
     }
     check_roots(&f.sandbox).map_err(bad)?;
+    check_private(&f).map_err(bad)?;
     for k in f.env.keys() {
         if k.is_empty() || k.contains('=') {
             return Err(bad(format!("env: invalid variable name `{k}`")));
@@ -322,6 +410,7 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
         env: f.env,
         env_remove: f.env_remove,
         env_keep: f.env_keep,
+        private_path_args: f.private_path_args,
         timeout_s: f.timeout_s,
         default_model: f.default_model,
         usage: f.usage,
@@ -333,6 +422,17 @@ pub fn parse(stem: &str, text: &str, source: Source) -> Result<Harness> {
 }
 
 impl Harness {
+    /// Whether the profile passes the project's private paths to the agent
+    /// (`private_path_args`).
+    pub fn denies_private_paths(&self) -> bool {
+        !self.private_path_args.is_empty()
+    }
+
+    /// What `{private_paths}` becomes for `paths`.
+    pub fn private_args(&self, paths: &[PathBuf]) -> std::result::Result<Vec<String>, String> {
+        private_args(&self.private_path_args, paths)
+    }
+
     /// `false` when `sandbox.wrap` is empty.
     pub fn sandboxed(&self) -> bool {
         !self.wrap.is_empty()
@@ -411,8 +511,17 @@ impl Harness {
 
     /// Everything substituted for one run.
     pub fn invocation(&self, vars: &Vars) -> std::result::Result<Invocation, String> {
+        let private = self.private_args(&vars.private_paths)?;
         let all = |v: &[String]| -> std::result::Result<Vec<String>, String> {
-            v.iter().map(|s| substitute(s, Some(vars))).collect()
+            let mut out = Vec::new();
+            for s in v {
+                if s == PRIVATE_PATHS {
+                    out.extend(private.iter().cloned());
+                } else {
+                    out.push(substitute(s, Some(vars))?);
+                }
+            }
+            Ok(out)
         };
         let mut argv = all(&self.wrap)?;
         argv.extend(all(&self.argv)?);
@@ -556,6 +665,60 @@ sandbox = { wrap = [] }
             host_workspace: "/w/it's here".into(),
             model: "big model".into(),
             job_id: "j-1".into(),
+            private_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn private_paths_expand_where_the_profile_says() {
+        let text = MINIMAL.replace(
+            "argv = [\"fake\", \"--model\", \"{model}\", \"--job={job_id}\"]",
+            "argv = [\"fake\", \"--deny\", \"{private_paths}\", \"--end\"]\n\
+             private_path_args = [\"Read(/{posix_path}/**)\", \"{path}\"]",
+        );
+        let h = parse("fake", &text, Source::Builtin).unwrap();
+        assert!(h.denies_private_paths());
+        let none = h.invocation(&vars()).unwrap();
+        assert_eq!(none.argv, ["fake", "--deny", "--end"]);
+        let mut v = vars();
+        let secret = std::env::temp_dir().join("family tree");
+        v.private_paths = vec![secret.clone()];
+        let (path, posix) = path_forms(&secret);
+        let inv = h.invocation(&v).unwrap();
+        assert_eq!(
+            inv.argv,
+            [
+                "fake".to_owned(),
+                "--deny".to_owned(),
+                format!("Read(/{posix}/**)"),
+                path,
+                "--end".to_owned()
+            ]
+        );
+        // One without the other, or another placeholder, is refused.
+        let only_args = format!("{MINIMAL}private_path_args = [\"{{path}}\"]\n");
+        assert!(parse("fake", &only_args, Source::Builtin).is_err());
+        let only_element = MINIMAL.replace("\"--job={job_id}\"", "\"{private_paths}\"");
+        assert!(parse("fake", &only_element, Source::Builtin).is_err());
+        let bad = text.replace("{path}\"]", "{model}\"]");
+        assert!(parse("fake", &bad, Source::Builtin).is_err());
+        // In a single argument, it's an unknown placeholder.
+        let inside = MINIMAL.replace("--job={job_id}", "x{private_paths}");
+        assert!(parse("fake", &inside, Source::Builtin).is_err());
+    }
+
+    #[test]
+    fn path_forms_are_slashed_and_posix() {
+        if cfg!(windows) {
+            assert_eq!(
+                path_forms(Path::new(r"C:\Users\me\tree\")),
+                ("C:/Users/me/tree".to_owned(), "/c/Users/me/tree".to_owned())
+            );
+        } else {
+            assert_eq!(
+                path_forms(Path::new("/home/me/tree/")),
+                ("/home/me/tree".to_owned(), "/home/me/tree".to_owned())
+            );
         }
     }
 

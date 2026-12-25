@@ -73,8 +73,10 @@ listed in `docs/atelier-spec.md` §3; add new ones to `templates::Vars`.
    it prints on success and on error. Note it in `docs/jobs-spike.md`.
 2. Add `templates/harnesses/<name>.toml` (format: `docs/harness-spec.md`):
    `agent`, `version_cmd`, `argv`, `stdin`, `env_remove`, `timeout_s`,
-   `default_model`, `usage`, `sandbox`. Unknown keys and placeholders are
-   errors; `harness::tests` load every built-in.
+   `default_model`, `usage`, `sandbox`, and `private_path_args` with a
+   `{private_paths}` argv element (the agent's deny rules for a project's
+   private paths). Unknown keys and placeholders are errors;
+   `harness::tests` load every built-in.
 3. Try it on a scratch repo: `atelier run <issue> --harness <name>`.
 
 ## Adding a usage parser

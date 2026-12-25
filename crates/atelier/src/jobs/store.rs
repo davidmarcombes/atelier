@@ -608,6 +608,7 @@ mod tests {
             base: None,
             workspace: format!("/w/{id}"),
             env: std::collections::BTreeMap::new(),
+            private_paths: Vec::new(),
             pid: Some(1),
             agent_pid: None,
             created: now,

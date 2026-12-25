@@ -5,7 +5,8 @@
 //! - [`check`]: what `gates check` validates.
 //! - [`source`]: reading trees from git (policy from the base, the diff).
 //! - [`run`]: `gates run`: tree check, policy, gates in order, attest.
-//! - [`builtin`]: `tests-touched` and `gates-config`.
+//! - [`builtin`]: `tests-touched` and `gates-config`; [`rusttests`]: where
+//!   a Rust file keeps its tests, for `tests-touched`.
 //! - [`env`](mod@env), [`logcap`], [`hash`], [`glob`]: the pieces `run` is made of.
 
 pub mod builtin;
@@ -17,6 +18,7 @@ pub mod glob;
 pub mod hash;
 pub mod logcap;
 pub mod run;
+pub mod rusttests;
 pub mod source;
 
 /// This binary's version (part of the `gates-config` definition hash).

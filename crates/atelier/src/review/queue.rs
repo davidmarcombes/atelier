@@ -273,6 +273,9 @@ pub struct Review {
     pub store: Store,
     pub snapshot: Snapshot,
     pub graph: std::result::Result<issues::graph::Graph, String>,
+    /// `<git-common-dir>/atelier/runtime`, where jobs keep the reviewer
+    /// pass's answer.
+    pub runtime: Option<std::path::PathBuf>,
 }
 
 impl Review {
@@ -288,10 +291,12 @@ impl Review {
         let graph = crate::doctor::issues_api(root)
             .load()
             .map_err(|e| e.to_string());
+        let runtime = crate::jobs::store::Runtime::open(root).ok().map(|r| r.dir);
         Ok(Review {
             store,
             snapshot,
             graph,
+            runtime,
         })
     }
 
@@ -393,6 +398,16 @@ impl Review {
                 Ok(req) => not_passed(&req, &latest_attests(events, tree, b, policy)),
                 Err(_) => vec![policy.clone()],
             };
+        }
+        if review.reviewer.enabled {
+            // The job that made it (a rebase carries its `job`) may have
+            // left the reviewer's answer; no answer counts as none.
+            let report = text(&record.meta, "job").and_then(|job| {
+                self.runtime
+                    .as_deref()
+                    .and_then(|rt| crate::jobs::reviewer::load(rt, job))
+            });
+            facts.reviewer = Some(report.map_or_default(|r| r.facts()));
         }
         let rule = rule::evaluate(&review, &facts);
         Ok(Item {

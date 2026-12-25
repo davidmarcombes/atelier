@@ -169,7 +169,7 @@ with the same hash came from the same check.
 
 | Id | Params | Does |
 |----|--------|------|
-| `tests-touched` | `paths`: globs of test files | fails if the diff base → candidate **modifies or deletes** a file matching `paths` (a rename is a delete); adding tests is fine. The log lists the files |
+| `tests-touched` | `paths`: globs of test files; optional `inline = "rust"` | fails if the diff base → candidate **modifies or deletes** a file matching `paths` (a rename is a delete); adding tests is fine. The log lists the files. With `inline = "rust"`, tests inside other `*.rs` files count too [0051]: a line removed or changed inside a `#[cfg(test)]` item or a `#[test]` (or `…::test`) function of the base version fails like a modified test file, a deleted file that had such tests fails like a deleted one, and test items that gain lines (or new files' test items) are counted as added in the log |
 | `gates-config` | none | `skipped` unless the candidate changes `.atelier/gates.toml` or anything in `.atelier/gates/`; then runs `check` (with this machine) on the candidate's version, and fails on any problem or if the file is removed |
 
 Globs: `*` within a path segment, `?` one character, `**` any number of
@@ -183,7 +183,7 @@ Every stack's default policy ends with `tests-touched`, `gates-config` and
 
 | Stack  | `default` policy |
 |--------|------------------|
-| rust   | fmt (`cargo fmt --check`), clippy (`-D warnings`), test, secrets, tests-touched, gates-config, review-config |
+| rust   | fmt (`cargo fmt --check`), clippy (`-D warnings`), test, secrets, tests-touched (`inline = "rust"`), gates-config, review-config |
 | python | lint (`ruff check`), format (`ruff format --check`), types (`uv run --with mypy mypy .`), test (`uv run --with pytest pytest`), secrets, tests-touched, gates-config, review-config |
 | node   | lint (`npm run lint --if-present`), test (`npm test`), secrets, tests-touched, gates-config, review-config; policy `typescript` adds types (`npx --no-install tsc --noEmit`) |
 | none   | secrets, tests-touched, gates-config, review-config |

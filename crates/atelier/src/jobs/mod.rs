@@ -6,6 +6,7 @@
 
 pub mod detach;
 pub mod drain;
+pub mod reviewer;
 pub mod spec;
 pub mod stages;
 pub mod store;

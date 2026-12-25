@@ -34,6 +34,20 @@ pub struct Facts {
     /// The issue's `type:` (`bug`, …), if it has exactly one.
     pub issue_type: Option<String>,
     pub issue_labels: Vec<String>,
+    /// What the reviewer pass said; `None` when the policy doesn't ask for
+    /// one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<ReviewerFacts>,
+}
+
+/// The reviewer pass's verdicts, counted (docs/review-spec.md §3.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ReviewerFacts {
+    /// A verdict was found for this candidate.
+    pub found: bool,
+    pub met: usize,
+    pub not_met: usize,
+    pub unclear: usize,
 }
 
 impl Facts {
@@ -113,6 +127,17 @@ pub fn judge(auto: &Auto, facts: &Facts) -> Judgement {
     if facts.issue_labels.iter().any(|l| l == HUMAN_LABEL) {
         reasons.push("label".to_owned());
     }
+    if let Some(r) = &facts.reviewer {
+        if !r.found {
+            reasons.push("reviewer:none".to_owned());
+        }
+        if r.not_met > 0 {
+            reasons.push(format!("reviewer:not-met:{}", r.not_met));
+        }
+        if r.unclear > 0 {
+            reasons.push(format!("reviewer:unclear:{}", r.unclear));
+        }
+    }
     Judgement {
         verdict: if reasons.is_empty() {
             Verdict::Auto
@@ -154,6 +179,7 @@ mod tests {
             changed: vec![changed("src/a.rs", Some(4))],
             issue_type: Some("bug".into()),
             issue_labels: vec!["type:bug".into()],
+            reviewer: None,
         }
     }
 
@@ -207,6 +233,32 @@ mod tests {
                 Box::new(|f| f.issue_labels.push(HUMAN_LABEL.into())),
                 "label",
             ),
+            (
+                Box::new(|f| f.reviewer = Some(ReviewerFacts::default())),
+                "reviewer:none",
+            ),
+            (
+                Box::new(|f| {
+                    f.reviewer = Some(ReviewerFacts {
+                        found: true,
+                        met: 1,
+                        not_met: 2,
+                        unclear: 0,
+                    });
+                }),
+                "reviewer:not-met:2",
+            ),
+            (
+                Box::new(|f| {
+                    f.reviewer = Some(ReviewerFacts {
+                        found: true,
+                        met: 0,
+                        not_met: 0,
+                        unclear: 1,
+                    });
+                }),
+                "reviewer:unclear:1",
+            ),
         ];
         for (change, reason) in cases {
             let mut f = small_bug();
@@ -256,12 +308,14 @@ mod tests {
             gates in prop::collection::vec("[a-z]{1,4}", 0..3),
             typed in any::<bool>(),
             labelled in any::<bool>(),
+            reviewer in prop::option::of((any::<bool>(), 0usize..3, 0usize..3, 0usize..3)),
         ) {
             let f = Facts {
                 gates_not_passed: gates.clone(),
                 changed: lines.iter().enumerate().map(|(i, l)| changed(&format!("f{i}"), *l)).collect(),
                 issue_type: typed.then(|| "bug".to_owned()),
                 issue_labels: if labelled { vec![HUMAN_LABEL.to_owned()] } else { vec![] },
+                reviewer: reviewer.map(|(found, met, not_met, unclear)| ReviewerFacts { found, met, not_met, unclear }),
             };
             let a = auto();
             let j = judge(&a, &f);
@@ -277,6 +331,10 @@ mod tests {
             }
             prop_assert_eq!(!typed, j.reasons.iter().any(|r| r.starts_with("issue-type:")));
             prop_assert_eq!(labelled, j.reasons.iter().any(|r| r == "label"));
+            // The reviewer only adds reasons, and only when it was asked:
+            // no verdict, a `not-met` or an `unclear` sends it to a human.
+            let blocked = reviewer.is_some_and(|(found, _, n, u)| !found || n > 0 || u > 0);
+            prop_assert_eq!(blocked, j.reasons.iter().any(|r| r.starts_with("reviewer:")));
         }
     }
 }

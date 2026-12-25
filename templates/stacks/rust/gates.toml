@@ -19,9 +19,11 @@ argv = ["gitleaks", "dir", ".", "--redact", "--no-banner", "--exit-code", "3"]
 timeout_s = 300
 
 # Changing or deleting existing tests needs a human; adding tests is fine.
+# `inline = "rust"`: tests in `#[cfg(test)]` modules and `#[test]` functions
+# inside src/ files count too.
 [gate.tests-touched]
 builtin = "tests-touched"
-params = { paths = ["tests/**", "**/tests/**", "benches/**"] }
+params = { paths = ["tests/**", "**/tests/**", "benches/**"], inline = "rust" }
 
 # A change to this file or .atelier/gates/ is checked with `gates check`.
 [gate.gates-config]

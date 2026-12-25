@@ -165,6 +165,16 @@ rules every file-writing tool. A refused call shows up in the result's
 `permission_denials` in `out.log`. Like every rule list, this steers; it
 doesn't isolate (see "Permissions").
 
+## The reviewer pass
+
+The reviewer pass (`review-spec.md` §3.1) runs a profile the same way as
+the worker: `sandbox.wrap` + `argv`, its `env`, `env_remove`, `timeout_s`
+and `usage` parser, in the job's workspace, with `{prompt_file}` its own
+prompt and `{job_id}` the job's id. Its final message must hold the
+verdict block, so the profile's usage parser should return the final
+message (`claude-code-json` does); with `none`, atelier searches the
+whole output.
+
 ## Placeholders
 
 `{prompt_file}` (absolute path of the job's `prompt.md`), `{workspace}`

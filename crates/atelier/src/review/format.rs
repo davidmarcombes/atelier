@@ -39,6 +39,32 @@ pub struct ReviewFile {
     /// When the rule may land a candidate without a human.
     #[serde(default)]
     pub auto: Auto,
+    /// A second agent that checks the candidate against the issue's
+    /// checklist after its gates pass. Off by default (it costs a run).
+    #[serde(default, skip_serializing_if = "Reviewer::is_off")]
+    pub reviewer: Reviewer,
+}
+
+/// `[reviewer]`: the reviewer pass (docs/review-spec.md §3.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reviewer {
+    /// Run the reviewer pass after the gates pass. Default `false`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Harness profile for the reviewer. Default: the job's harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Model for the reviewer. Default: the job's model with the job's
+    /// harness, else the harness's `default_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl Reviewer {
+    fn is_off(&self) -> bool {
+        *self == Reviewer::default()
+    }
 }
 
 /// Who decides.
@@ -115,6 +141,7 @@ impl ReviewFile {
             push: Push::Human,
             close_issue: true,
             auto: Auto::default(),
+            reviewer: Reviewer::default(),
         }
     }
 }
@@ -186,6 +213,17 @@ pub fn rules(f: &ReviewFile) -> Vec<Problem> {
             ));
         }
     }
+    if let Some(h) = &f.reviewer.harness
+        && (h.is_empty()
+            || !h
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c)))
+    {
+        out.push(problem(
+            "reviewer.harness",
+            format!("`{h}` is not a harness profile name"),
+        ));
+    }
     for g in &f.auto.always_human {
         let bad = g.is_empty()
             || g.starts_with('/')
@@ -249,6 +287,11 @@ max_changed_lines = 50
 max_changed_files = 3
 issue_types = ["bug", "chore"]
 always_human = [".atelier/**", "Cargo.lock"]
+
+[reviewer]
+enabled = true
+harness = "claude-code-default"
+model = "haiku"
 "#;
 
     #[test]
@@ -264,6 +307,8 @@ always_human = [".atelier/**", "Cargo.lock"]
             (50, 3)
         );
         assert_eq!(f.auto.always_human.len(), 2);
+        assert!(f.reviewer.enabled);
+        assert_eq!(f.reviewer.model.as_deref(), Some("haiku"));
 
         let min = parse("v = 1\n").unwrap();
         assert_eq!(min, ReviewFile::absent());
@@ -278,6 +323,7 @@ always_human = [".atelier/**", "Cargo.lock"]
             "v = 1\nmode = \"yolo\"\n",
             "v = 1\npush = \"always\"\n",
             "v = 1\n[auto]\nmax_lines = 3\n",
+            "v = 1\n[reviewer]\nenable = true\n",
             "mode = \"auto\"\n",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

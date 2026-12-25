@@ -1810,3 +1810,100 @@ fn land_runs_the_install_step() {
     assert!(skipped.json()["landed"]["install"].is_null());
     assert!(!marker.exists());
 }
+
+/// With `[reviewer] enabled`, a second agent run judges the candidate
+/// against the issue's checklist after its gates pass. A `not-met` sends
+/// it to a human even in `auto` mode, `review show` shows the verdicts,
+/// and whatever the reviewer wrote is discarded; all `met` lets the rule
+/// land it.
+#[test]
+fn the_reviewer_pass_can_send_a_candidate_to_a_human() {
+    let Some(env) = setup("review-reviewer", 60) else {
+        return;
+    };
+    review_policies(&env, "auto");
+    env.advance_main(
+        ".atelier/review.toml",
+        "v = 1\nmode = \"auto\"\n[auto]\nissue_types = [\"bug\"]\n\
+         always_human = [\".atelier/**\"]\n[reviewer]\nenabled = true\n",
+    );
+    let main = env.commit("main");
+    let (code, r) = gated_run(&env, &[("FAKE_REVIEWER", "not-met")]);
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (0, Some("gates-passed")),
+        "{r:#}"
+    );
+    assert_eq!(r["reviewer"]["status"], "ok", "{r:#}");
+    let items = r["reviewer"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{r:#}");
+    assert_eq!(items[0]["item"], "the last line is kept");
+    assert_eq!(items[0]["verdict"], "not-met");
+    assert_eq!(items[1]["verdict"], "met");
+    assert!(
+        r["review"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "reviewer:not-met:1"),
+        "{r:#}"
+    );
+    assert_eq!(env.commit("main"), main);
+    let tree = r["candidate"]["tree"].as_str().unwrap().to_owned();
+    let ls = env.tool("git", &env.repo, &["ls-tree", "-r", "--name-only", &tree]);
+    assert!(!ls.contains("reviewer-was-here"), "{ls}");
+
+    // `review` and `review show` say the same, from the stored answer.
+    let shown = review_json(&env, &["show", &tree]);
+    assert_eq!(
+        shown["candidate"]["facts"]["reviewer"]["not_met"], 1,
+        "{shown:#}"
+    );
+    assert_eq!(shown["job"]["reviewer"]["items"][0]["verdict"], "not-met");
+    let human = env
+        .atelier(&["--format", "human", "review", "show", &tree], &[])
+        .stdout;
+    assert!(
+        human.contains("reviewer  ok: 1 met, 1 not met, 0 unclear"),
+        "{human}"
+    );
+    assert!(
+        human.contains("not-met  the last line is kept: item 1: not-met"),
+        "{human}"
+    );
+
+    let rej = env.atelier(&["--json", "reject", &tree, "--reason", "keep it"], &[]);
+    assert_eq!(rej.code, 0, "{}\n{}", rej.stdout, rej.stderr);
+    let (code, r) = gated_run(&env, &[]);
+    assert_eq!((code, r["outcome"].as_str()), (0, Some("landed")), "{r:#}");
+    let ls = env.tool("git", &env.repo, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(!ls.contains("reviewer-was-here"), "{ls}");
+}
+
+/// A reviewer that gives no verdict counts as none: a human decides.
+#[test]
+fn a_reviewer_without_a_verdict_leaves_it_to_a_human() {
+    let Some(env) = setup("review-reviewer-none", 60) else {
+        return;
+    };
+    review_policies(&env, "auto");
+    env.advance_main(
+        ".atelier/review.toml",
+        "v = 1\nmode = \"auto\"\n[auto]\nissue_types = [\"bug\"]\n[reviewer]\nenabled = true\n",
+    );
+    let (code, r) = gated_run(&env, &[("FAKE_REVIEWER", "garbage")]);
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (0, Some("gates-passed")),
+        "{r:#}"
+    );
+    assert_eq!(r["reviewer"]["status"], "failed");
+    assert!(
+        r["review"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "reviewer:none"),
+        "{r:#}"
+    );
+}

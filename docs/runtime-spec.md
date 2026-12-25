@@ -23,6 +23,9 @@
     prompt.md             the rendered prompt given to the agent
     out.log               agent and gates output, append-only, for tailing
     gates.json            stdout of `gates run --format json`
+    review-prompt.md      the reviewer pass's prompt (review-spec.md §3.1)
+    reviewer.log          the reviewer's output
+    reviewer.json         the reviewer's answer; replaced atomically
     exec.log              stdout/stderr of a detached job process
     cancel                present once `atelier cancel` asked the job to stop
     result.json           final result; present once the job is finished
@@ -174,6 +177,7 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
 | `duration_s` | wall time of the agent stage |
 | `gates` | `null` if gating didn't run; `failed` lists the gates that failed, timed out or errored, optional ones included |
 | `review` | absent unless gates passed. `mode` of the review policy, the rule's `verdict` (`auto`, `human`; `null` in `human` mode) and `reasons`, `landed`; when the rule landed it `commit`, when it tried and couldn't `not_landed` (`<kind>: <message>`, the kinds of `review-spec.md` §4.1) |
+| `reviewer` | absent unless the reviewer pass ran (`review-spec.md` §3.1): the content of `reviewer.json`, `{"v", "status": "ok" \| "failed", "message", "harness", "model", "items": [{"item", "verdict", "reason"}], "cost_usd", "duration_s"}` |
 | `workspace.kept` | the workspace was left in place (`--keep-workspace`, or the job failed) |
 
 ## `state.json` (v1)

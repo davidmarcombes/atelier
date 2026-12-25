@@ -132,7 +132,7 @@ pub fn rules(f: &GatesFile) -> Vec<Problem> {
 fn builtin_params(at: &str, b: Builtin, g: &format::Gate) -> Vec<Problem> {
     let mut out = Vec::new();
     let allowed: &[&str] = match b {
-        Builtin::TestsTouched => &["paths"],
+        Builtin::TestsTouched => &["paths", "inline"],
         Builtin::GatesConfig => &[],
     };
     for k in g.params.keys().filter(|k| !allowed.contains(&k.as_str())) {
@@ -153,6 +153,14 @@ fn builtin_params(at: &str, b: Builtin, g: &format::Gate) -> Vec<Problem> {
             out.push(problem(
                 at,
                 "`tests-touched` needs `params.paths`, a non-empty list of globs",
+            ));
+        }
+        if let Some(v) = g.params.get("inline")
+            && v.as_str() != Some("rust")
+        {
+            out.push(problem(
+                at,
+                "`tests-touched`'s `params.inline` can only be \"rust\"",
             ));
         }
     }
@@ -249,6 +257,10 @@ mod tests {
             (
                 "v = 1\n[gate.t]\nbuiltin = \"tests-touched\"\n[policy.default]\ngates = [\"t\"]\n",
                 "params.paths",
+            ),
+            (
+                "v = 1\n[gate.t]\nbuiltin = \"tests-touched\"\nparams = { paths = [\"t/**\"], inline = \"go\" }\n[policy.default]\ngates = [\"t\"]\n",
+                "can only be \"rust\"",
             ),
             (
                 "v = 1\n[gate.t]\nbuiltin = \"gates-config\"\nparams = { paths = [\"x\"] }\n[policy.default]\ngates = [\"t\"]\n",

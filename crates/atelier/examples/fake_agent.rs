@@ -15,6 +15,11 @@
 //! It prints a result line in the `claude-code-json` shape on stdout, and on
 //! stderr its arguments and the variables named in `$FAKE_AGENT_SHOW`
 //! (comma-separated), as `fake agent: NAME=value` or `NAME unset`.
+//!
+//! Given a reviewer prompt (it starts with `You are reviewing`), it writes
+//! `reviewer-was-here.txt` (which atelier must discard) and answers every
+//! numbered checklist item with `$FAKE_REVIEWER` (default `met`; `garbage`
+//! answers without a verdict block).
 
 use std::io::Read as _;
 use std::time::Duration;
@@ -27,6 +32,44 @@ fn sleep_secs() -> u64 {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(300)
+}
+
+/// Answer a reviewer prompt: one verdict per numbered checklist item.
+fn review(prompt: &str) {
+    let _ = std::fs::write("reviewer-was-here.txt", "scratch\n");
+    let verdict = std::env::var("FAKE_REVIEWER").unwrap_or_else(|_| "met".into());
+    let checklist = prompt
+        .split("## The checklist")
+        .nth(1)
+        .and_then(|s| s.split("## ").next())
+        .unwrap_or_default();
+    let items = checklist
+        .lines()
+        .filter(|l| {
+            l.split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+        })
+        .count();
+    let entries: Vec<serde_json::Value> = (1..=items)
+        .map(|i| {
+            // Only the first item gets the chosen verdict; the rest are met.
+            let v = if i == 1 { verdict.as_str() } else { "met" };
+            serde_json::json!({"item": i, "verdict": v, "reason": format!("item {i}: {v}")})
+        })
+        .collect();
+    let answer = if verdict == "garbage" {
+        "I looked around.".to_owned()
+    } else {
+        format!(
+            "Checked it.\n\n```json\n{}\n```\n",
+            serde_json::json!({ "checklist": entries })
+        )
+    };
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "num_turns": 1,
+        "total_cost_usd": 0.05, "result": answer,
+    });
+    println!("{result}");
 }
 
 fn main() {
@@ -53,6 +96,10 @@ fn main() {
             Ok(v) => eprintln!("fake agent: {name}={v}"),
             Err(_) => eprintln!("fake agent: {name} unset"),
         }
+    }
+    if prompt.starts_with("You are reviewing") {
+        review(&prompt);
+        return;
     }
     let mode = std::env::var("FAKE_AGENT_MODE").unwrap_or_else(|_| "edit".into());
     match mode.as_str() {

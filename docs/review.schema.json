@@ -28,6 +28,10 @@
       "$ref": "#/$defs/Push",
       "default": "human"
     },
+    "reviewer": {
+      "description": "A second agent that checks the candidate against the issue's\nchecklist after its gates pass. Off by default (it costs a run).",
+      "$ref": "#/$defs/Reviewer"
+    },
     "v": {
       "description": "Format version; must be 1.",
       "type": "integer",
@@ -97,6 +101,32 @@
         "human",
         "auto"
       ]
+    },
+    "Reviewer": {
+      "description": "`[reviewer]`: the reviewer pass (docs/review-spec.md §3.1).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Run the reviewer pass after the gates pass. Default `false`.",
+          "type": "boolean",
+          "default": false
+        },
+        "harness": {
+          "description": "Harness profile for the reviewer. Default: the job's harness.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "Model for the reviewer. Default: the job's model with the job's\nharness, else the harness's `default_model`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

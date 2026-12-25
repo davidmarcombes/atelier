@@ -5,7 +5,8 @@
 > base bookmark), 0044 (setup papercuts: jj settings, tool directories,
 > agent environment, the unsandboxed warning), 0045 (job variables, a
 > shared build cache), 0046 (private paths), 0048 (`drain`, the working
-> copy after `land`), 0049 (`[install]`), 0050 (costs in `status`).
+> copy after `land`), 0049 (`[install]`), 0050 (costs in `status`), 0051
+> (the reviewer pass).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -446,7 +447,9 @@ agent only edits files in its workspace [0036]. Runtime files:
    failure (`failed`). `gates` is found like every tool (`ATELIER_GATES`, then
    `PATH`); if it isn't installed the job fails with a hint.
 7. **review**: only when gates passed (`docs/review-spec.md` §4, §4.2). The
-   issue goes to `state:review`; the rule's verdict on the candidate goes to
+   issue goes to `state:review`; when the base's review policy enables it,
+   the reviewer pass runs (`docs/review-spec.md` §3.1); the rule's verdict
+   on the candidate goes to
    `result.json` (`review`). In `auto` mode with verdict `auto` the rule
    lands it (`atelier land`, decided by `rule`): outcome `landed`, the issue
    closed. A land that doesn't happen (conflict, gates or rule after the
@@ -506,7 +509,9 @@ job still runs `finish`.
   ledger's records (`cost_usd` on candidates of `bug:<issue>` groups) and,
   for jobs that recorded nothing (an agent failure, no change), from
   their `result.json` while it is still in the runtime directory; a job
-  counts once. A cost the agent didn't report counts as nothing. JSON:
+  counts once; a reviewer pass (review-spec §3.1) is one more run of its
+  job, counted from `result.json`. A cost the agent didn't report counts
+  as nothing. JSON:
   `"costs": {"cost_usd", "jobs", "issues": [{"issue", "cost_usd",
   "jobs"}], "since"}` (`null` when the ledger can't be read: a warning).
 

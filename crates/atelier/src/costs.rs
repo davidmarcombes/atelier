@@ -110,24 +110,38 @@ fn from_ledger(root: &Path) -> Result<Vec<Spent>, String> {
         .collect())
 }
 
-/// Finished jobs in the runtime directory that reported a cost.
+/// Finished jobs in the runtime directory that reported a cost, and their
+/// reviewer passes (`<job>#reviewer`; never in the ledger).
 fn from_runtime(root: &Path) -> Vec<Spent> {
     let Ok(rt) = crate::jobs::store::Runtime::open(root) else {
         return Vec::new();
     };
-    rt.jobs()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|j| {
-            let r = rt.load_result(&j.id).ok().flatten()?;
-            Some(Spent {
+    let mut out = Vec::new();
+    for j in rt.jobs().unwrap_or_default() {
+        let Some(r) = rt.load_result(&j.id).ok().flatten() else {
+            continue;
+        };
+        let Some(issue) = r.issue.clone() else {
+            continue;
+        };
+        if let Some(usd) = r.usage.cost_usd {
+            out.push(Spent {
                 job: Some(r.job.clone()),
-                issue: r.issue.clone()?,
-                usd: r.usage.cost_usd?,
+                issue: issue.clone(),
+                usd,
                 at: r.finished,
-            })
-        })
-        .collect()
+            });
+        }
+        if let Some(usd) = r.reviewer.as_ref().and_then(|x| x.cost_usd) {
+            out.push(Spent {
+                job: Some(format!("{}#reviewer", r.job)),
+                issue,
+                usd,
+                at: r.finished,
+            });
+        }
+    }
+    out
 }
 
 /// The project's costs since `since`. A ledger that can't be read is an

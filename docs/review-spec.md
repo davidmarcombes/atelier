@@ -3,7 +3,7 @@
 > **DRAFT.** Implemented in `crates/atelier` (`review`, `land`, `reject`,
 > `revise`, the jobs' review stage); the viewer page (§8) is planned. How a candidate goes from "gates passed" to
 > landed on `main`: who decides (a human or a rule), how a human approves,
-> rejects or asks for changes, and how `main` moves. Decision: ADR 0040.
+> rejects or asks for changes, and how `main` moves. Decisions: ADR 0040; 0048 (working copy after `land`), 0049 (install), 0050 (`review show` facts), 0051 (reviewer pass).
 > Builds on the ledger (`ledger-spec.md`), `gates` (`gates-spec.md`, ADR
 > 0039) and jobs (`atelier-spec.md`, `runtime-spec.md`).
 
@@ -45,6 +45,11 @@ always_human = [                        # globs (gates-spec syntax); any change 
   "Cargo.toml", "**/Cargo.toml", "Cargo.lock",
   ".github/**", "docs/decisions/**",
 ]
+
+[reviewer]               # optional: the reviewer pass (§3.1)
+enabled = false          # default false: it costs an agent run per candidate
+harness = "claude-code-default"   # default: the job's harness
+model = "haiku"          # default: the job's model (same harness), else the harness's default
 ```
 
 - Unknown fields are errors. A JSON Schema is generated (`atelier review
@@ -88,9 +93,44 @@ that failed:
 | added + removed lines ≤ `max_changed_lines`; a binary change fails this | `too-many-lines:<n>` / `binary:<path>` |
 | the issue's type is in `issue_types` (empty: any) | `issue-type:<t>` (`-`: no type, or no issue found) |
 | the issue has no `review:human` label | `label` |
+| `[reviewer] enabled`: the reviewer pass (§3.1) answered, and said `met` for every checklist item | `reviewer:none` (no usable answer, or its job's files are gone), `reviewer:not-met:<n>`, `reviewer:unclear:<n>` |
 
 Issue labels can only make review stricter (`review:human`), never
 looser: agents can edit labels.
+
+### 3.1 The reviewer pass
+
+Gates check the build, not the task: rameau shipped a click that opened
+the wrong page and a slice that panicked on `é`, both past gates and
+review (`trial-rameau.md` items 23, 24). With `[reviewer] enabled` in the
+base's policy, a job whose gates passed runs a second agent before the
+review stage decides anything [0051]:
+
+- It runs through a harness profile (`[reviewer] harness`, else the job's),
+  like the worker: same `argv`, sandbox, timeout and usage parser, in the
+  job's workspace. Before it starts, atelier makes a scratch change on top
+  of the candidate in that workspace; after it, the workspace goes back to
+  the candidate and the scratch change is abandoned, so nothing the
+  reviewer writes is kept.
+- Its prompt (`.atelier/prompts/review.md`, else the built-in
+  `templates/prompts/review.md`) has the issue, its checklist (§4.3;
+  without one, the whole issue is one item) numbered, and the base →
+  candidate diff (cut at 150 000 characters). It must end with a fenced
+  `json` block `{"checklist": [{"item": <n>, "verdict": "met" | "not-met"
+  | "unclear", "reason"}]}`. atelier reads the final message (from the
+  usage parser; else the whole output), takes the last such block, and
+  gives every item it didn't judge, or judged with an unknown word,
+  `unclear`. No block at all, or a failed run, is `status: failed`.
+- The answer is stored with the job: `jobs/<id>/reviewer.json` and
+  `result.json` `reviewer` (`runtime-spec.md`). The rule reads it through
+  the candidate's `job` meta (a rebase made by `land` carries it too).
+- In the rule, any `not-met` or `unclear`, or no usable answer, means a
+  human decides. A reviewer can only make review stricter.
+- `review show` lists each item's verdict and reason.
+- It never fails the job: problems become warnings and `reviewer:none`.
+
+The reviewer is an agent reading agent-written code; it catches a missed
+or misread bullet, it doesn't prove one is met. Off by default for cost.
 
 ## 4. Commands
 
@@ -107,7 +147,8 @@ All in `atelier`, with `--format human|json|compact` (`cli-conventions.md`).
 | `review stats [--since D]` | Agreement between the rule and humans (§6). |
 | `review check [--file F]` / `review schema` | §2. |
 
-A job gets a **review** stage after gating: it computes the verdict and
+A job gets a **review** stage after gating: it runs the reviewer pass if
+the policy asks for one (§3.1), computes the verdict and
 writes it to `result.json` (`review: {mode, verdict, reasons, landed}`);
 in `auto` mode with verdict `auto`, it lands the candidate. New job
 outcome: `landed`.
@@ -143,8 +184,10 @@ Output: `review` → JSON `{"queue": [item], "marked": [item]}`; an item is
 [{"tool", "input"}]} | null, "checklist": [{"text", "checked"}]}`; compact
 `cand <tree> <state> <issue> <gates> <mode> <verdict> <reasons>`, then
 `file <lines|binary> <path>`, `mark <mark>`, `job <id> <outcome> <cost>
-<duration> <turns>`, `denied <tool> <input>`, `check <0|1|-> <text>` and
-`message <final message>`. `review stats` → `{"decisions",
+<duration> <turns>`, `denied <tool> <input>`, `check <0|1|-> <text>`,
+`reviewer <status> <met> <not_met> <unclear>`, `verdict <verdict> <item>
+<reason>` and `message <final message>`. `job.reviewer` is the reviewer's
+answer (§3.1) or `null`. `review stats` → `{"decisions",
 "agreed", "overruled", "cells": [{"rule", "action", "count"}]}`; compact
 `agreement <decisions> <agreed> <overruled>`, then `cell <rule> <action>
 <count>`. A candidate argument is a recorded tree id, a unique prefix of

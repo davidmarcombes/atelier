@@ -66,6 +66,7 @@ pub struct Found {
     pub candidate: Option<Candidate>,
     pub gates: Option<GatesSummary>,
     pub review: Option<ReviewSummary>,
+    pub reviewer: Option<super::reviewer::Report>,
     pub warnings: Vec<String>,
 }
 
@@ -716,11 +717,30 @@ fn review(ctx: &Ctx<'_>, job: &Job, found: &mut Found) {
                 .push(format!("issues review {}: {e}", issue.short)),
         }
     }
-    let item = Review::open(root).and_then(|r| {
-        let tree = find(&r, &c.tree)?;
-        describe(&r, root, &tree)
-    });
-    let item = match item {
+    let open = || {
+        Review::open(root).and_then(|r| {
+            let tree = find(&r, &c.tree)?;
+            let item = describe(&r, root, &tree)?;
+            let policy = decide::policy_of(&r, &item);
+            Ok((item, policy))
+        })
+    };
+    let mut item = open();
+    // The reviewer pass, when the base's policy asks for one: its answer
+    // is a fact the rule reads, so the item is described again after it.
+    if let Ok((_, policy)) = &item
+        && policy.reviewer.enabled
+        && let Some(detail) = &found.detail
+    {
+        (ctx.progress)("stage", "review: reviewer pass");
+        let report = super::reviewer::run(ctx, job, detail, &c.commit, &c.tree, &policy.reviewer);
+        if let Some(m) = &report.message {
+            found.warnings.push(format!("reviewer: {m}"));
+        }
+        found.reviewer = Some(report);
+        item = open();
+    }
+    let item = match item.map(|(i, _)| i) {
         Ok(i) => i,
         Err(e) => {
             found.warnings.push(format!("review: {e}"));
@@ -856,6 +876,7 @@ pub fn finish(
         duration_s: found.duration_s,
         gates: found.gates.clone(),
         review: found.review.clone(),
+        reviewer: found.reviewer.clone(),
         workspace: WorkspaceInfo {
             path: job.workspace.clone(),
             kept: ws.exists(),

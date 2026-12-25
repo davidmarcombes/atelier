@@ -2004,6 +2004,7 @@ mod tests {
                 failed: vec!["test".into()],
             }),
             review: None,
+            reviewer: None,
             workspace: WorkspaceInfo {
                 path: "/w/shop-ws/x".into(),
                 kept: false,

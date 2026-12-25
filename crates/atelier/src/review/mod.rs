@@ -299,6 +299,8 @@ pub struct JobFacts {
     pub turns: Option<u64>,
     pub final_message: Option<String>,
     pub permission_denials: Option<Vec<crate::usage::Denial>>,
+    /// The reviewer pass's answer (§3.1), when it ran.
+    pub reviewer: Option<crate::jobs::reviewer::Report>,
 }
 
 /// The job recorded with `tree` (meta `job`), if its directory is still
@@ -317,8 +319,15 @@ pub fn job_result(
     Some((job, result))
 }
 
-fn job_facts(id: String, r: Option<&crate::jobs::spec::JobResult>) -> JobFacts {
+fn job_facts(review: &Review, id: String, r: Option<&crate::jobs::spec::JobResult>) -> JobFacts {
+    let reviewer = r.and_then(|r| r.reviewer.clone()).or_else(|| {
+        review
+            .runtime
+            .as_deref()
+            .and_then(|rt| crate::jobs::reviewer::load(rt, &id))
+    });
     JobFacts {
+        reviewer,
         id,
         outcome: r.map(|r| r.outcome.as_str().to_owned()),
         cost_usd: r.and_then(|r| r.usage.cost_usd),
@@ -408,6 +417,9 @@ fn show_job(
         };
         push(compact, &["check", state, c.text.as_str()]);
     }
+    if let Some(r) = job.and_then(|j| j.reviewer.as_ref()) {
+        show_reviewer(human, compact, r);
+    }
     if let Some(m) = job.and_then(|j| j.final_message.as_deref()) {
         human.push_str("the agent said:\n");
         for l in m.lines() {
@@ -417,12 +429,53 @@ fn show_job(
     }
 }
 
+/// `review show`'s lines about the reviewer pass.
+fn show_reviewer(human: &mut String, compact: &mut String, r: &crate::jobs::reviewer::Report) {
+    let f = r.facts();
+    let _ = writeln!(
+        human,
+        "reviewer  {}: {} met, {} not met, {} unclear ({} {}, cost {})",
+        r.status,
+        f.met,
+        f.not_met,
+        f.unclear,
+        r.harness,
+        r.model,
+        money(r.cost_usd)
+    );
+    if let Some(m) = &r.message {
+        let _ = writeln!(human, "          ({m})");
+    }
+    push(
+        compact,
+        &[
+            "reviewer",
+            r.status.as_str(),
+            &f.met.to_string(),
+            &f.not_met.to_string(),
+            &f.unclear.to_string(),
+        ],
+    );
+    for v in &r.items {
+        let _ = writeln!(human, "  {:<8} {}: {}", v.verdict, v.item, v.reason);
+        push(
+            compact,
+            &[
+                "verdict",
+                v.verdict.as_str(),
+                v.item.as_str(),
+                v.reason.as_str(),
+            ],
+        );
+    }
+}
+
 /// `atelier review show <cand>`.
 pub fn show_cmd(root: &Path, arg: &str) -> Result<Output> {
     let review = Review::open(root)?;
     let tree = find(&review, arg)?;
     let i = describe(&review, root, &tree)?;
-    let job = job_result(root, &review, &tree).map(|(id, r)| job_facts(id, r.as_ref()));
+    let job = job_result(root, &review, &tree).map(|(id, r)| job_facts(&review, id, r.as_ref()));
     let list = issue_checklist(root, &review, &i);
     let state = review
         .snapshot

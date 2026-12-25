@@ -263,6 +263,9 @@ pub struct JobResult {
     /// The review stage's verdict (docs/review-spec.md §4), when gates passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewSummary>,
+    /// The reviewer pass's answer (docs/review-spec.md §3.1), when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<super::reviewer::Report>,
     pub workspace: WorkspaceInfo,
     /// One line for people and the manager agent.
     pub summary: String,

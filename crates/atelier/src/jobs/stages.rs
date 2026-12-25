@@ -740,7 +740,13 @@ fn review(ctx: &Ctx<'_>, job: &Job, found: &mut Found) {
     };
     if decide::rule_may_land(&item) {
         (ctx.progress)("stage", "review: the rule lands it");
-        match decide::land(root, &c.tree, decide::DecidedBy::Rule, None) {
+        match decide::land(
+            root,
+            &c.tree,
+            decide::DecidedBy::Rule,
+            None,
+            !job.spec.no_install,
+        ) {
             Ok(l) => {
                 summary.landed = true;
                 summary.commit = Some(l.commit);

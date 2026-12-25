@@ -217,6 +217,9 @@ pub struct Landed {
     pub pushed: Option<bool>,
     /// What happened to the working copy of the workspace `land` ran in.
     pub working_copy: WorkingCopy,
+    /// The install step (`[install]` in `.atelier/project.toml`); `None`
+    /// when there is none or it was turned off (`--no-install`).
+    pub install: Option<crate::install::Installed>,
     pub warnings: Vec<String>,
 }
 
@@ -265,8 +268,14 @@ fn undecided(review: &Review, item: &Item) -> Result<()> {
 /// Land candidate `arg` on the target bookmark (docs/review-spec.md §5.1).
 ///
 /// `by = Rule` lands only in `auto` mode with an `auto` verdict, before and
-/// after a rebase.
-pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Result<Landed> {
+/// after a rebase. `install`: run the project's install step afterwards.
+pub fn land(
+    root: &Path,
+    arg: &str,
+    by: DecidedBy,
+    reason: Option<&str>,
+    install: bool,
+) -> Result<Landed> {
     let _lock = land_lock(root)?;
     let review = Review::open(root)?;
     let tree = find(&review, arg)?;
@@ -302,7 +311,7 @@ pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Resu
 
     jj(root, &["bookmark", "set", &bookmark, "-r", &commit])?;
     promote_both(root, &item, by, reason, &commit, rebased)?;
-    let working_copy = follow(root, &tip, &commit, &bookmark, &mut warnings);
+    let (working_copy, at_tip) = follow(root, &tip, &commit, &bookmark, &mut warnings);
 
     let mut issue_closed = false;
     if policy_file.close_issue
@@ -323,6 +332,11 @@ pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Resu
         }
     }
     let pushed = (policy_file.push == Push::Auto).then(|| push(root, &bookmark, &mut warnings));
+    let install = if install {
+        install_step(root, &commit, at_tip, &mut warnings)
+    } else {
+        None
+    };
     Ok(Landed {
         candidate: tree,
         tree: landed_tree,
@@ -333,8 +347,49 @@ pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Resu
         issue_closed,
         pushed,
         working_copy,
+        install,
         warnings,
     })
+}
+
+/// The install step after a land, if the project has one (ADR 0049). It
+/// runs only when the working copy is the landed commit; a failure is a
+/// warning.
+fn install_step(
+    root: &Path,
+    landed: &str,
+    at_tip: bool,
+    warnings: &mut Vec<String>,
+) -> Option<crate::install::Installed> {
+    let config = match crate::project::ProjectToml::read(root) {
+        Ok(p) => p?.install?,
+        Err(e) => {
+            warnings.push(format!("install: {e}"));
+            return None;
+        }
+    };
+    let done = if at_tip {
+        crate::install::run(root, &config, landed)
+    } else {
+        crate::install::Installed {
+            status: "skipped".into(),
+            command: config.command().map(exec::display),
+            log: None,
+            message: Some(
+                "the working copy isn't the landed commit; move it there and run the \
+                 install command by hand"
+                    .into(),
+            ),
+        }
+    };
+    if done.status != "ok" {
+        warnings.push(format!(
+            "install {}: {}",
+            done.status,
+            done.message.as_deref().unwrap_or("-")
+        ));
+    }
+    Some(done)
 }
 
 /// Where `@` of the workspace at `root` stands: its commit, whether it is
@@ -372,29 +427,34 @@ fn working_copy(root: &Path) -> Result<(String, bool, Vec<String>)> {
 /// After a land, move `@` along with the bookmark when it was an empty
 /// change on the old tip, so the next change starts from what landed.
 /// A change with content is never moved or discarded: it stays, with a
-/// warning. Problems are warnings: the land itself is done.
+/// warning. Problems are warnings: the land itself is done. Also says
+/// whether the working copy's files are now the landed commit's.
 fn follow(
     root: &Path,
     old_tip: &str,
     landed: &str,
     bookmark: &str,
     warnings: &mut Vec<String>,
-) -> WorkingCopy {
+) -> (WorkingCopy, bool) {
     let (commit, discardable, parents) = match working_copy(root) {
         Ok(wc) => wc,
         Err(e) => {
             warnings.push(format!("reading the working copy: {e}"));
-            return WorkingCopy::Untouched;
+            return (WorkingCopy::Untouched, false);
         }
     };
-    let on_old_tip = parents.len() == 1 && parents[0] == old_tip;
+    let on = |tip: &str| parents.len() == 1 && parents[0] == tip;
+    if commit == landed || (on(landed) && discardable) {
+        return (WorkingCopy::Untouched, true);
+    }
+    let on_old_tip = on(old_tip);
     if commit == old_tip || (on_old_tip && discardable) {
         // jj abandons the empty, undescribed change it leaves.
         return match jj(root, &["new", bookmark]) {
-            Ok(_) => WorkingCopy::Moved,
+            Ok(_) => (WorkingCopy::Moved, true),
             Err(e) => {
                 warnings.push(format!("jj new {bookmark}: {e}"));
-                WorkingCopy::Untouched
+                (WorkingCopy::Untouched, false)
             }
         };
     }
@@ -405,9 +465,9 @@ fn follow(
             cliout::short(&commit),
             cliout::short(landed)
         ));
-        return WorkingCopy::Kept;
+        return (WorkingCopy::Kept, false);
     }
-    WorkingCopy::Untouched
+    (WorkingCopy::Untouched, false)
 }
 
 /// Write the `promote` events: the landed tree, and the reviewed candidate

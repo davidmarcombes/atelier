@@ -10,6 +10,7 @@ pub mod config;
 pub mod doctor;
 pub mod exec;
 pub mod harness;
+pub mod install;
 pub mod jobs;
 pub mod merge;
 pub mod plan;

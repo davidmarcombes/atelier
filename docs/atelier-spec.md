@@ -5,7 +5,7 @@
 > base bookmark), 0044 (setup papercuts: jj settings, tool directories,
 > agent environment, the unsandboxed warning), 0045 (job variables, a
 > shared build cache), 0046 (private paths), 0048 (`drain`, the working
-> copy after `land`).
+> copy after `land`), 0049 (`[install]`).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -26,7 +26,8 @@ atelier [--format F] [--dry-run] init   [--repo <dir>] [--stack <name>] [--name 
 atelier [--format F] [--dry-run] doctor [--repo <dir>] [--profiles]
 atelier [--format F] [--dry-run] sync   [--repo <dir>] [--remote <name>] [--no-push]
 atelier [--format F] run <issue> [--harness H] [--model M] [--base REV] [--prompt-file F]
-                                 [--policy P] [--detach] [--keep-workspace] [--repo <dir>]
+                                 [--policy P] [--detach] [--keep-workspace] [--no-install]
+                                 [--repo <dir>]
 atelier [--format F] jobs [--all] [--issue I] [--repo <dir>]
 atelier [--format F] jobs clean [--older-than AGE] [--repo <dir>]
 atelier [--format F] wait [<job>…] [--any | --all] [--timeout S] [--repo <dir>]
@@ -39,11 +40,13 @@ atelier [--format F] review stats [--since DATE] [--repo <dir>]
 atelier [--format F] review prune [--mark M] [--yes] [--repo <dir>]
 atelier [--format F] review check [--file F] [--repo <dir>]
 atelier [--format F] review schema
-atelier [--format F] land <cand> [--reason T] [--repo <dir>]
+atelier [--format F] land <cand> [--reason T] [--no-install] [--repo <dir>]
 atelier [--format F] reject <cand> --reason T [--repo <dir>]
 atelier [--format F] revise <cand> --reason T [--harness H] [--model M] [--prompt-file F]
-                                    [--policy P] [--detach] [--keep-workspace] [--repo <dir>]
-atelier [--format F] drain [--limit N] [--harness H] [--model M] [--policy P] [--repo <dir>]
+                                    [--policy P] [--detach] [--keep-workspace] [--no-install]
+                                    [--repo <dir>]
+atelier [--format F] drain [--limit N] [--harness H] [--model M] [--policy P] [--no-install]
+                           [--repo <dir>]
 ```
 
 `land`, `reject`, `revise` and `review prune` decide (`docs/review-spec.md`
@@ -539,6 +542,33 @@ env = { CARGO_TARGET_DIR = "{cache}/t" }  # job variables, over the stack's job_
 ```
 
 All optional. `atelier init` never writes this table.
+
+### `[install]` in `.atelier/project.toml`
+
+The project's own install step [0049]: what rebuilds and installs the
+app it ships, so the installed copy never falls behind the base.
+
+```toml
+[install]
+argv = ["cargo", "install", "--locked", "--path", "app"]  # on every OS without its own
+windows = ["pwsh", "-NoProfile", "-File", "scripts/install.ps1"]   # instead of argv on Windows
+unix = ["sh", "scripts/install.sh"]                       # instead of argv on Linux, macOS
+timeout_s = 1800                                          # default 1800
+```
+
+- Optional, written by hand; unknown keys are errors. Commands are argv,
+  never a shell string, and run through `exec` like every process.
+- It runs after every successful `land` (`docs/review-spec.md` §5.1 step
+  8), so also after a land the rule makes in a job (`run`, `drain`): from
+  the repository root, once the working copy is the landed commit (an
+  empty change on it). When it isn't (a change with content stayed on the
+  old tip), the step is `skipped` with a warning saying to run it by hand.
+- Output goes to `<git-common-dir>/atelier/runtime/review/install.log`,
+  after a `== atelier: install at <commit> (<time>): <command>` line. A
+  failure (exit ≠ 0, timeout) is a warning; the land stays.
+- `--no-install` on `land`, `run`, `revise` and `drain` skips it (a job
+  stores it as `spec.no_install`).
+- With no command for this OS, the step is `skipped` with a warning.
 
 ### Platforms
 

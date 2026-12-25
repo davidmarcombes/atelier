@@ -32,6 +32,9 @@ pub struct JobSpec {
     /// (docs/review-spec.md §5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revise: Option<Revise>,
+    /// `--no-install`: a land the rule makes skips the install step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_install: bool,
 }
 
 /// The candidate a revision job continues from.

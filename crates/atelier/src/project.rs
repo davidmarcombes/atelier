@@ -30,6 +30,25 @@ pub struct ProjectToml {
     /// Defaults for `atelier run`; optional, written by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs: Option<JobsConfig>,
+    /// The install step after a land; optional, written by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallConfig>,
+}
+
+/// `[install]` in `.atelier/project.toml` (docs/atelier-spec.md,
+/// "`[install]`"): run after each successful `land`, from the repository
+/// root at the landed commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallConfig {
+    /// The command (argv, no shell) on every OS without its own below.
+    pub argv: Option<Vec<String>>,
+    /// The command on Windows, instead of `argv`.
+    pub windows: Option<Vec<String>>,
+    /// The command on Linux and macOS, instead of `argv`.
+    pub unix: Option<Vec<String>>,
+    /// Seconds before its process tree is killed (default 1800).
+    pub timeout_s: Option<u64>,
 }
 
 /// `[jobs]` in `.atelier/project.toml` (docs/atelier-spec.md, "Jobs").
@@ -191,8 +210,22 @@ mod tests {
             },
             private_paths: Vec::new(),
             jobs: None,
+            install: None,
         };
         assert_eq!(ProjectToml::parse(&p.to_toml()).unwrap(), p);
+        let with_install = ProjectToml::parse(&format!(
+            "{}\n[install]\nargv = [\"cargo\", \"install\", \"--path\", \".\"]\n\
+             windows = [\"pwsh\", \"-File\", \"scripts/install.ps1\"]\ntimeout_s = 60\n",
+            p.to_toml()
+        ))
+        .unwrap();
+        let install = with_install.install.unwrap();
+        assert_eq!(install.argv.unwrap()[0], "cargo");
+        assert_eq!(install.windows.unwrap()[0], "pwsh");
+        assert_eq!((install.unix, install.timeout_s), (None, Some(60)));
+        assert!(
+            ProjectToml::parse(&format!("{}\n[install]\nshell = \"make\"\n", p.to_toml())).is_err()
+        );
         let with_jobs = ProjectToml::parse(&format!(
             "{}\n[jobs]\nharness = \"fake\"\nbase = \"trunk\"\n",
             p.to_toml()

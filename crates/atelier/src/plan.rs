@@ -630,6 +630,7 @@ pub fn build(state: &State, ctx: &Ctx<'_>) -> Result<(Vec<Step>, Vec<String>, Ve
             },
             private_paths: Vec::new(),
             jobs: None,
+            install: None,
         };
         write(
             project::PROJECT,

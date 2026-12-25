@@ -117,6 +117,8 @@ stops its issue, and removes its directory and workspace.
 ```
 
 `spec` is the request as given; the other fields are what it resolved to.
+`spec.no_install` (present only when `true`): `--no-install`, so a land
+the rule makes skips the install step (`atelier-spec.md` §8, `[install]`).
 A revision job (`atelier revise`, `review-spec.md` §5.2) also has
 `spec.revise = {"tree", "commit"}`: the workspace starts at that commit
 instead of `base`, the record carries `revises = <tree>`, and leaving the

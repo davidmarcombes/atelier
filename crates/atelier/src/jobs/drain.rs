@@ -19,6 +19,8 @@ pub struct DrainRequest {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub policy: Option<String>,
+    /// Skip the install step after each land the rule makes.
+    pub no_install: bool,
 }
 
 /// Why `drain` stopped.
@@ -100,6 +102,7 @@ pub fn drain(root: &Path, req: &DrainRequest, progress: &dyn Fn(&str, &str)) -> 
             harness: req.harness.clone(),
             model: req.model.clone(),
             policy: req.policy.clone(),
+            no_install: req.no_install,
             ..Request::default()
         };
         let (rt, harness, mut job) = match create(root, &request) {

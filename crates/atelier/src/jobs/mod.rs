@@ -93,6 +93,28 @@ pub struct Request {
     pub keep_workspace: bool,
     pub detach: bool,
     pub revise: Option<spec::Revise>,
+    pub no_install: bool,
+}
+
+/// `--prompt-file`, checked and made repository-relative.
+fn prompt_file(root: &Path, p: Option<&Path>) -> Result<Option<String>> {
+    let Some(p) = p else {
+        return Ok(None);
+    };
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .ctx(|| "reading the current directory".to_owned())?
+            .join(p)
+    };
+    if !abs.is_file() {
+        return Err(Error::Environment(format!(
+            "--prompt-file {} is not a file",
+            abs.display()
+        )));
+    }
+    Ok(Some(store::portable(root, &abs)))
 }
 
 /// Validate a request against the project and its profiles, and create the
@@ -135,6 +157,7 @@ pub fn create(root: &Path, req: &Request) -> Result<(Runtime, Harness, Job)> {
         keep_workspace: req.keep_workspace,
         detach: req.detach,
         revise: req.revise.clone(),
+        no_install: req.no_install,
     };
     let template = config
         .workspaces
@@ -205,27 +228,6 @@ fn refuse_unprotected(project: Option<&ProjectToml>, h: &Harness) -> Result<()> 
         });
     }
     Ok(())
-}
-
-/// `--prompt-file`, checked, as stored in the job (repository-relative).
-fn prompt_file(root: &Path, given: Option<&Path>) -> Result<Option<String>> {
-    let Some(p) = given else {
-        return Ok(None);
-    };
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .ctx(|| "reading the current directory".to_owned())?
-            .join(p)
-    };
-    if !abs.is_file() {
-        return Err(Error::Environment(format!(
-            "--prompt-file {} is not a file",
-            abs.display()
-        )));
-    }
-    Ok(Some(store::portable(root, &abs)))
 }
 
 /// The project's stack's `job_env`; a stack profile that's gone or broken

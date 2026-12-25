@@ -1688,3 +1688,89 @@ fn drain_stops_at_a_candidate_that_needs_review() {
     assert_eq!(code, 9, "{d:#}");
     assert_eq!(d["stopped"], "job");
 }
+
+/// `[install]` runs after a land, from the repository root at the landed
+/// commit; a failing install is reported and the land stays; `--no-install`
+/// skips it.
+#[test]
+fn land_runs_the_install_step() {
+    let Some(env) = setup("review-install", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let agent = example("fake_agent")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    env.advance_main(
+        ".atelier/project.toml",
+        &format!(
+            "version = 1\nstack = \"none\"\natelier_version = \"0.1.0\"\n\
+             initialized = \"2026-12-25\"\n[profile]\nsource = \"builtin\"\n\
+             hash = \"sha256:00\"\n[install]\nargv = [\"{agent}\", \"install\"]\n"
+        ),
+    );
+    let marker = env.root.join("installed.txt");
+    let marker_s = marker.display().to_string();
+    let (gates, _) = real_gates();
+    let jj = program("jj");
+    // The install command (the fake agent) sees `land`'s environment.
+    let land = |tree: &str, extra: &[&str], mode: &str| {
+        let mut args = vec!["--json", "land", tree];
+        args.extend_from_slice(extra);
+        env.atelier(
+            &args,
+            &[
+                ("ATELIER_GATES", gates.to_str().unwrap()),
+                ("GATES_JJ", &jj),
+                ("FAKE_AGENT_MODE", mode),
+                ("FAKE_AGENT_FILE", &marker_s),
+            ],
+        )
+    };
+    let run = |issue: &str| {
+        let r = env.atelier(
+            &["--json", "run", issue, "--harness", "fake"],
+            &[
+                ("ATELIER_GATES", gates.to_str().unwrap()),
+                ("GATES_JJ", &jj),
+            ],
+        );
+        assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+        r.json()["result"]["candidate"]["tree"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let tree = run(&env.issue);
+    let r = land(&tree, &[], "edit");
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let landed = &r.json()["landed"];
+    assert_eq!(landed["install"]["status"], "ok", "{landed:#}");
+    assert!(marker.exists(), "the install command ran");
+
+    // A failing install leaves the land in place, with a warning.
+    let second = env.new_issue("Lexer drops the first line");
+    let tree = run(&second);
+    let failed = land(&tree, &[], "fail");
+    assert_eq!(failed.code, 0, "{}\n{}", failed.stdout, failed.stderr);
+    let landed = &failed.json()["landed"];
+    assert_eq!(landed["install"]["status"], "failed", "{landed:#}");
+    assert_eq!(landed["commit"], env.commit("main").as_str());
+    assert!(
+        landed["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().starts_with("install failed")),
+        "{landed:#}"
+    );
+
+    let third = env.new_issue("Tokens lose their spans");
+    let tree = run(&third);
+    std::fs::remove_file(&marker).unwrap();
+    let skipped = land(&tree, &["--no-install"], "edit");
+    assert_eq!(skipped.code, 0, "{}\n{}", skipped.stdout, skipped.stderr);
+    assert!(skipped.json()["landed"]["install"].is_null());
+    assert!(!marker.exists());
+}

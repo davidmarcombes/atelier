@@ -150,9 +150,11 @@ one (4+ characters), or a revision whose tree is recorded.
 
 Decisions: `land` → `{"landed": {"candidate", "tree", "commit",
 "bookmark", "rebased", "decided_by", "issue_closed", "pushed": true |
-false | null, "working_copy": "moved" | "kept" | "untouched",
-"warnings"}}`; compact `landed <candidate> <tree> <commit> <bookmark>
-<rebased 0|1> <issue_closed 0|1> <pushed 0|1|-> <working_copy>`. `reject` and
+false | null, "working_copy": "moved" | "kept" | "untouched", "install":
+{"status": "ok" | "failed" | "skipped", "command", "log", "message"} |
+null, "warnings"}}`; compact `landed <candidate> <tree> <commit>
+<bookmark> <rebased 0|1> <issue_closed 0|1> <pushed 0|1|-> <working_copy>
+<install ok|failed|skipped|->`. `reject` and
 `review prune --yes` → `{"decided": [{"tree", "action", "reason",
 "issue_ready", "warnings"}]}`; compact `<action> <tree> <issue_ready 0|1>
 <reason>`. `review prune` without `--yes` → `{"marked": [item], "deleted":
@@ -226,6 +228,10 @@ bookmark (the configured `base`, default `main`).
    is never moved or discarded: it stays, and a warning gives
    `jj rebase -r @ -d <bookmark>`. `@` anywhere else is left alone.
    Problems here are warnings; the land is done.
+8. **Install** [0049]: unless `--no-install`, the project's `[install]`
+   command (`atelier-spec.md` §8) runs from the repository root when the
+   working copy is now the landed commit, else is skipped with a warning.
+   A failure is a warning; it never undoes the land.
 
 ### 5.2 Revisions
 

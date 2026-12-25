@@ -106,7 +106,8 @@ pub enum Command {
     /// re-gating it if the bookmark moved), promote it, close its issue.
     #[command(after_help = "Examples:
   atelier land 4b825dc
-  atelier land 4b825dc --reason \"reviewed the parser change\"")]
+  atelier land 4b825dc --reason \"reviewed the parser change\"
+  atelier land 4b825dc --no-install")]
     Land(LandArgs),
     /// Reject a candidate: delete it with a reason, which goes to the issue
     /// so the next job sees it; the issue is ready again.
@@ -159,6 +160,9 @@ pub struct RunArgs {
     /// Keep the workspace after the job (failed jobs always keep it).
     #[arg(long)]
     pub keep_workspace: bool,
+    /// Don't run the install step (`[install]` in .atelier/project.toml) after a land.
+    #[arg(long)]
+    pub no_install: bool,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -177,6 +181,9 @@ pub struct DrainArgs {
     /// Gate policy, passed to `gates run --policy`.
     #[arg(long)]
     pub policy: Option<String>,
+    /// Don't run the install step (`[install]` in .atelier/project.toml) after a land.
+    #[arg(long)]
+    pub no_install: bool,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -188,6 +195,9 @@ pub struct LandArgs {
     /// Why, recorded with the decision.
     #[arg(long)]
     pub reason: Option<String>,
+    /// Don't run the install step (`[install]` in .atelier/project.toml) after a land.
+    #[arg(long)]
+    pub no_install: bool,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -229,6 +239,9 @@ pub struct ReviseArgs {
     /// Keep the workspace after the job.
     #[arg(long)]
     pub keep_workspace: bool,
+    /// Don't run the install step (`[install]` in .atelier/project.toml) after a land.
+    #[arg(long)]
+    pub no_install: bool,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -623,6 +636,7 @@ impl Cli {
                     keep_workspace: a.keep_workspace,
                     detach: a.detach,
                     revise: None,
+                    no_install: a.no_install,
                 })
             }),
             Command::Jobs(a) => wrap(jobs_cmd(a)),
@@ -646,6 +660,7 @@ impl Cli {
                 req.policy.clone_from(&a.policy);
                 req.keep_workspace = a.keep_workspace;
                 req.detach = a.detach;
+                req.no_install = a.no_install;
                 Ok(req)
             }),
             Command::Drain(a) => wrap(drain_cmd(a, self.format.resolve())),
@@ -761,6 +776,7 @@ fn drain_cmd(a: &DrainArgs, format: Format) -> Result<Output> {
         harness: a.harness.clone(),
         model: a.model.clone(),
         policy: a.policy.clone(),
+        no_install: a.no_install,
     };
     let d = crate::jobs::drain::drain(&root, &req, &progress_printer(format))?;
     let mut human = String::new();
@@ -1071,6 +1087,7 @@ fn land_cmd(a: &LandArgs) -> Result<Output> {
         &a.candidate,
         crate::review::decide::DecidedBy::Human,
         a.reason.as_deref(),
+        !a.no_install,
     )?;
     Ok(crate::review::landed_output(&l))
 }

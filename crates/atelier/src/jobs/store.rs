@@ -596,6 +596,7 @@ mod tests {
                 keep_workspace: false,
                 detach: false,
                 revise: None,
+                no_install: false,
             },
             issue: None,
             harness: HarnessInfo {

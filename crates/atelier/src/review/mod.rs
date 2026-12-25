@@ -428,6 +428,16 @@ pub fn landed_output(l: &decide::Landed) -> Output {
     if l.working_copy == decide::WorkingCopy::Moved {
         let _ = writeln!(human, "working copy moved to {}", l.bookmark);
     }
+    if let Some(i) = &l.install
+        && i.status == "ok"
+    {
+        let _ = writeln!(
+            human,
+            "installed: {} (log {})",
+            i.command.as_deref().unwrap_or("-"),
+            i.log.as_deref().unwrap_or("-")
+        );
+    }
     let mut warnings = Vec::new();
     for w in &l.warnings {
         let _ = writeln!(human, "warning: {w}");
@@ -451,6 +461,7 @@ pub fn landed_output(l: &decide::Landed) -> Output {
             if l.issue_closed { "1" } else { "0" },
             pushed,
             l.working_copy.as_str(),
+            l.install.as_ref().map_or("-", |i| i.status.as_str()),
         ]) + "\n",
         warnings,
         code: 0,

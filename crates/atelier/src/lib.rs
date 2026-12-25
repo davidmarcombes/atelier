@@ -196,10 +196,11 @@ impl Error {
             }
             Error::Io { .. } => "check the path and its permissions".to_owned(),
             Error::Review { why, .. } => match *why {
-                "conflict" => {
-                    "reject it, or `atelier revise` it so an agent redoes it on the new tip"
-                        .to_owned()
-                }
+                // Not `revise`: a revision starts from the candidate on its
+                // old base (docs/review-spec.md §5.2) and would conflict again.
+                "conflict" => "`atelier reject <candidate> --reason ...`, then \
+                               `atelier run <issue>`: a new job starts from the current tip"
+                    .to_owned(),
                 "gates-failed-after-rebase" => {
                     "the rebased change fails the gates: reject or revise it".to_owned()
                 }
@@ -223,5 +224,26 @@ impl<T> IoContext<T> for std::io::Result<T> {
             context: context(),
             source,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A conflicting candidate is redone by a new job on the current tip:
+    /// `revise` would start from its old base and conflict again.
+    #[test]
+    fn the_conflict_hint_says_reject_then_run() {
+        let e = Error::Review {
+            why: "conflict",
+            message: String::new(),
+        };
+        let hint = e.hint();
+        assert!(
+            hint.contains("atelier reject") && hint.contains("atelier run"),
+            "{hint}"
+        );
+        assert!(!hint.contains("revise"), "{hint}");
     }
 }

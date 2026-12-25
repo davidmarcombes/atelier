@@ -4,7 +4,8 @@
 > 0036 (jobs), 0042 (setup and the user config), 0043 (init's identity and
 > base bookmark), 0044 (setup papercuts: jj settings, tool directories,
 > agent environment, the unsandboxed warning), 0045 (job variables, a
-> shared build cache), 0046 (private paths).
+> shared build cache), 0046 (private paths), 0048 (`drain`, the working
+> copy after `land`).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -42,6 +43,7 @@ atelier [--format F] land <cand> [--reason T] [--repo <dir>]
 atelier [--format F] reject <cand> --reason T [--repo <dir>]
 atelier [--format F] revise <cand> --reason T [--harness H] [--model M] [--prompt-file F]
                                     [--policy P] [--detach] [--keep-workspace] [--repo <dir>]
+atelier [--format F] drain [--limit N] [--harness H] [--model M] [--policy P] [--repo <dir>]
 ```
 
 `land`, `reject`, `revise` and `review prune` decide (`docs/review-spec.md`
@@ -65,6 +67,7 @@ An unreadable file is an `io` error.
   | `sync` | `step status command detail` |
   | `doctor --dry-run` | one command per line (`init` and `sync` dry runs print their usual lines, status `todo`) |
   | `run`, `cancel` | `job outcome stage tree8\|- issue\|- summary` (`run --detach`: the job id) |
+  | `drain` | per job `job <run's line>`, then `stop reason jobs landed` (reason `empty`, `limit`, `review`, `job`) |
   | `jobs` | `id issue harness model stage elapsed_s status` |
   | `wait` | as `run`, one line per job (`-` fields while it still runs) |
   | `jobs clean` | `kind name path`, kind `job`, `lost-job` or `workspace` |
@@ -82,7 +85,7 @@ An unreadable file is an `io` error.
   what it would install and write; `init` prints its
   plan with each step's command; `doctor` lists the commands its checks run;
   `sync` lists its commands in order. `run`, `cancel`, `jobs clean`,
-  `land`, `reject`, `revise` and `review prune` refuse
+  `land`, `reject`, `revise`, `drain` and `review prune` refuse
   it (exit 4); the read-only job commands ignore it.
 - Human output goes to stdout; errors go to stderr as
   `atelier: <message>` followed by `  fix: <hint>`. Every command's `--help`
@@ -113,7 +116,9 @@ An unreadable file is an `io` error.
 | 11   | a review decision refused or not landed: `not-eligible`, `decided`, `conflict`, `gates-failed-after-rebase`, `rule-after-rebase` (`docs/review-spec.md` §4.1); `run` on a busy issue: `issue-busy` |
 | 124  | `wait --timeout` expired                                                |
 
-`run` exits with its job's code (`landed` is 0); `wait` with the highest code among the jobs
+`run` exits with its job's code (`landed` is 0); `drain` with 0 when it
+stopped for review, an empty queue or `--limit`, else with its last job's
+code; `wait` with the highest code among the jobs
 it waited for (0 if all passed gates). `cancel` exits 0 once the job is
 finished.
 
@@ -479,6 +484,18 @@ job still runs `finish`.
   the grace period, `cancel` kills the job's trees (SIGKILL to the groups;
   `TerminateJobObject` on Windows, whether or not the Ctrl-Break arrived)
   and finishes it itself.
+- `drain` [0048] runs ready issues one at a time, in `issues ready` order,
+  each as a foreground `run` (same stages, same defaults; `--harness`,
+  `--model`, `--policy` apply to every job). Each job resolves `[jobs]
+  base` when it starts, so it starts from the tip the previous one landed
+  on. It goes on while jobs end `landed` (the rule, in `auto` mode), and
+  stops when a candidate waits for a human (`gates-passed`: reason
+  `review`), when a job ends `gates-failed`, `no-change`, `failed` or
+  `cancelled` (reason `job`), after `--limit N` jobs (`limit`), or when no
+  ready issue is left that it hasn't run (`empty`; an issue is run at most
+  once per drain). An issue `run` refuses as busy is skipped. JSON:
+  `{"jobs": [result], "stopped", "skipped": [issue]}`; human: each job's
+  result, then a summary line with what to do next.
 - `status` is the "what now" view, under ~15 compact lines: ready issues,
   running jobs, recent results, warnings (unsandboxed harness, lost jobs).
 

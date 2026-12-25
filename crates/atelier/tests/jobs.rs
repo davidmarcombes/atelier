@@ -1275,6 +1275,9 @@ fn land_fast_forwards_main_and_records_the_decision() {
     assert_eq!(landed["issue_closed"], true);
     let main = env.commit("main");
     assert_eq!(landed["commit"], main.as_str());
+    // `@` was an empty change on the old main: it follows main.
+    assert_eq!(landed["working_copy"], "moved", "{landed:#}");
+    assert_eq!(env.commit("@-"), main);
     let tree_of_main = env.tool("git", &env.repo, &["rev-parse", "main^{tree}"]);
     assert_eq!(tree_of_main.trim(), tree);
 
@@ -1328,6 +1331,8 @@ fn land_rebases_and_regates_when_main_moved() {
     assert_ne!(t1, tree);
     let ls = env.tool("git", &env.repo, &["ls-tree", "--name-only", "main"]);
     assert!(ls.contains("fake.txt") && ls.contains("other.txt"), "{ls}");
+    assert_eq!(landed["working_copy"], "moved", "{landed:#}");
+    assert_eq!(env.commit("@-"), env.commit("main"));
 
     let rebased = env.events(t1);
     let record = rebased.iter().find(|e| e["op"] == "record").unwrap();
@@ -1569,4 +1574,117 @@ fn auto_mode_leaves_reserved_paths_to_a_human() {
     assert_eq!(env.issue_json()["issue"]["review"], false);
     let (code, r) = gated_run(&env, &[]);
     assert_eq!((code, r["outcome"].as_str()), (0, Some("landed")), "{r:#}");
+}
+
+/// A working-copy change with content is never moved or discarded by
+/// `land`: it stays on the old main, with a warning saying how to rebase it.
+#[test]
+fn land_leaves_a_working_copy_change_in_place() {
+    let Some(env) = setup("review-land-wc", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    let tree = gated_job(&env, &[]);
+    let old_main = env.commit("main");
+    std::fs::write(env.repo.join("notes.txt"), "mine\n").unwrap();
+    let r = with_gates(&env, &["--json", "land", &tree]);
+    assert_eq!(r.code, 0, "{}\n{}", r.stdout, r.stderr);
+    let landed = &r.json()["landed"];
+    assert_eq!(landed["working_copy"], "kept", "{landed:#}");
+    assert!(
+        landed["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("jj rebase -r @ -d main")),
+        "{landed:#}"
+    );
+    assert_eq!(env.commit("@-"), old_main);
+    assert!(env.repo.join("notes.txt").exists());
+    assert_ne!(env.commit("main"), old_main);
+}
+
+impl Env {
+    /// Another issue (`issues new <title> --type bug`); its short id.
+    fn new_issue(&self, title: &str) -> String {
+        let out = self.tool(
+            sibling("issues").to_str().unwrap(),
+            &self.repo,
+            &["--json", "new", title, "--type", "bug", "--prio", "2"],
+        );
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        doc["issue"]["short"]
+            .as_str()
+            .or_else(|| doc["issue"]["id"].as_str())
+            .unwrap()
+            .chars()
+            .take(7)
+            .collect()
+    }
+
+    /// `atelier --json drain --harness fake <extra>` with the real gates.
+    fn drain(&self, extra: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
+        let (gates, _) = real_gates();
+        let jj = program("jj");
+        let mut all = vec![
+            ("ATELIER_GATES", gates.to_str().unwrap()),
+            ("GATES_JJ", jj.as_str()),
+        ];
+        all.extend_from_slice(vars);
+        let mut args = vec!["--json", "drain", "--harness", "fake"];
+        args.extend_from_slice(extra);
+        let r = self.atelier(&args, &all);
+        (r.code, r.json())
+    }
+}
+
+/// In `auto` mode `drain` runs ready issues one after the other, each from
+/// the tip the previous one landed on, and the working copy follows `main`;
+/// `--limit` stops it early.
+#[test]
+fn drain_runs_ready_issues_until_none_is_left() {
+    let Some(env) = setup("drain-auto", 60) else {
+        return;
+    };
+    review_policies(&env, "auto");
+    let second = env.new_issue("Lexer drops the first line");
+    let (code, d) = env.drain(&["--limit", "1"], &[]);
+    assert_eq!(code, 0, "{d:#}");
+    assert_eq!(d["stopped"], "limit", "{d:#}");
+    assert_eq!(d["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(d["jobs"][0]["issue"], env.issue.as_str());
+    let first_landed = env.commit("main");
+
+    let (code, d) = env.drain(&[], &[("FAKE_AGENT_FILE", "second.txt")]);
+    assert_eq!(code, 0, "{d:#}");
+    assert_eq!(d["stopped"], "empty", "{d:#}");
+    let jobs = d["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{d:#}");
+    assert_eq!(jobs[0]["issue"], second.as_str());
+    assert_eq!(jobs[0]["outcome"], "landed");
+    // It started from the first land, and main and `@` moved on.
+    assert_eq!(jobs[0]["base"], first_landed.as_str());
+    let ls = env.tool("git", &env.repo, &["ls-tree", "--name-only", "main"]);
+    assert!(ls.contains("fake.txt") && ls.contains("second.txt"), "{ls}");
+    assert_eq!(env.commit("@-"), env.commit("main"));
+}
+
+/// In `shadow` mode the first gated candidate waits for a human: `drain`
+/// stops there and says so.
+#[test]
+fn drain_stops_at_a_candidate_that_needs_review() {
+    let Some(env) = setup("drain-review", 60) else {
+        return;
+    };
+    review_policies(&env, "shadow");
+    env.new_issue("Lexer drops the first line");
+    let (code, d) = env.drain(&[], &[]);
+    assert_eq!(code, 0, "{d:#}");
+    assert_eq!(d["stopped"], "review", "{d:#}");
+    let jobs = d["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["outcome"], "gates-passed");
+
+    // A failing job stops it too, with that job's exit code.
+    let (code, d) = env.drain(&[], &[("FAKE_AGENT_MODE", "fail")]);
+    assert_eq!(code, 9, "{d:#}");
+    assert_eq!(d["stopped"], "job");
 }

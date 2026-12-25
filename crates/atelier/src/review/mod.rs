@@ -425,6 +425,9 @@ pub fn landed_output(l: &decide::Landed) -> Output {
         Some(false) => human.push_str("push failed (see warnings)\n"),
         None => {}
     }
+    if l.working_copy == decide::WorkingCopy::Moved {
+        let _ = writeln!(human, "working copy moved to {}", l.bookmark);
+    }
     let mut warnings = Vec::new();
     for w in &l.warnings {
         let _ = writeln!(human, "warning: {w}");
@@ -447,6 +450,7 @@ pub fn landed_output(l: &decide::Landed) -> Output {
             if l.rebased { "1" } else { "0" },
             if l.issue_closed { "1" } else { "0" },
             pushed,
+            l.working_copy.as_str(),
         ]) + "\n",
         warnings,
         code: 0,

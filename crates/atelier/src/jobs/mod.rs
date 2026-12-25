@@ -5,6 +5,7 @@
 //! or cancel a job.
 
 pub mod detach;
+pub mod drain;
 pub mod spec;
 pub mod stages;
 pub mod store;

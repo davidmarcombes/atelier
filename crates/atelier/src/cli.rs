@@ -119,6 +119,13 @@ pub enum Command {
   atelier revise 4b825dc --reason \"also handle CRLF\"
   atelier revise 4b825dc --reason \"add a test\" --detach")]
     Revise(ReviseArgs),
+    /// Run ready issues one at a time, each from the current base tip, until
+    /// a candidate waits for review, a job fails, or nothing is ready.
+    #[command(after_help = "Examples:
+  atelier drain
+  atelier drain --limit 3
+  atelier drain --harness claude-code-default --model opus")]
+    Drain(DrainArgs),
     /// Run a job created by `run --detach` (internal).
     #[command(name = "__job-exec", hide = true)]
     JobExec(JobExecArgs),
@@ -152,6 +159,24 @@ pub struct RunArgs {
     /// Keep the workspace after the job (failed jobs always keep it).
     #[arg(long)]
     pub keep_workspace: bool,
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DrainArgs {
+    /// Run at most N jobs.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+    /// Harness profile (default: jobs.harness in .atelier/project.toml, else in the user config).
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Model (default: jobs.model in the user config for its harness, else the harness's `default_model`).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Gate policy, passed to `gates run --policy`.
+    #[arg(long)]
+    pub policy: Option<String>,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -558,6 +583,7 @@ impl Cli {
             Command::Land(_) => Some("land"),
             Command::Reject(_) => Some("reject"),
             Command::Revise(_) => Some("revise"),
+            Command::Drain(_) => Some("drain"),
             Command::Review(ReviewArgs {
                 action: Some(ReviewAction::Prune(_)),
                 ..
@@ -622,6 +648,7 @@ impl Cli {
                 req.detach = a.detach;
                 Ok(req)
             }),
+            Command::Drain(a) => wrap(drain_cmd(a, self.format.resolve())),
             Command::CtrlBreak(a) => match crate::proc::ctrl_break(a.pid) {
                 Ok(()) => Outcome::ok(Output {
                     json: serde_json::json!({ "sent": a.pid }),
@@ -696,14 +723,7 @@ impl Cli {
                 code: 0,
             });
         }
-        let progress = move |class: &str, msg: &str| match format {
-            Format::Human if class == "stage" => eprintln!("atelier: [{msg}]"),
-            Format::Human => eprintln!("atelier: WARNING: {msg}"),
-            Format::Compact if class != "stage" => {
-                eprintln!("{}", cliout::warning_line(class, msg));
-            }
-            _ => {}
-        };
+        let progress = progress_printer(format);
         for (class, w) in &warnings {
             progress(class, w);
         }
@@ -719,6 +739,86 @@ impl Cli {
             Err(e) => Outcome::err(e),
         }
     }
+}
+
+/// Progress of a foreground job on stderr: stages in human output,
+/// warnings in human and compact output.
+fn progress_printer(format: Format) -> impl Fn(&str, &str) {
+    move |class: &str, msg: &str| match format {
+        Format::Human if matches!(class, "stage" | "drain") => eprintln!("atelier: [{msg}]"),
+        Format::Human => eprintln!("atelier: WARNING: {msg}"),
+        Format::Compact if !matches!(class, "stage" | "drain") => {
+            eprintln!("{}", cliout::warning_line(class, msg));
+        }
+        _ => {}
+    }
+}
+
+fn drain_cmd(a: &DrainArgs, format: Format) -> Result<Output> {
+    let root = repo_root(a.repo.as_deref())?;
+    let req = crate::jobs::drain::DrainRequest {
+        limit: a.limit,
+        harness: a.harness.clone(),
+        model: a.model.clone(),
+        policy: a.policy.clone(),
+    };
+    let d = crate::jobs::drain::drain(&root, &req, &progress_printer(format))?;
+    let mut human = String::new();
+    let mut compact = String::new();
+    let mut warnings = Vec::new();
+    for r in &d.jobs {
+        result_human(&mut human, r);
+        let mut line = String::new();
+        result_line(&mut line, r);
+        compact.push_str("job\t");
+        compact.push_str(&line);
+        warnings.extend(r.warnings.iter().map(|w| ("job", w.clone())));
+    }
+    let last = d.jobs.last();
+    let next = match d.stopped {
+        crate::jobs::drain::Stop::Empty => "no ready issue left".to_owned(),
+        crate::jobs::drain::Stop::Limit => format!("ran --limit {} jobs", d.jobs.len()),
+        crate::jobs::drain::Stop::Review => format!(
+            "a candidate waits for review: atelier review show {}",
+            last.and_then(|r| r.candidate.as_ref())
+                .map_or("-", |c| cliout::short(&c.tree))
+        ),
+        crate::jobs::drain::Stop::Job => format!(
+            "job {} ended {}",
+            last.map_or("-", |r| r.job.as_str()),
+            last.map_or("-", |r| r.outcome.as_str())
+        ),
+    };
+    let landed = d
+        .jobs
+        .iter()
+        .filter(|r| r.outcome == crate::jobs::spec::Outcome::Landed)
+        .count();
+    let _ = writeln!(
+        human,
+        "drain: {} jobs, {landed} landed; stopped: {next}",
+        d.jobs.len()
+    );
+    push(
+        &mut compact,
+        &[
+            "stop",
+            d.stopped.as_str(),
+            &d.jobs.len().to_string(),
+            &landed.to_string(),
+        ],
+    );
+    Ok(Output {
+        json: serde_json::json!({
+            "jobs": to_json(&d.jobs),
+            "stopped": d.stopped,
+            "skipped": d.skipped,
+        }),
+        human,
+        compact,
+        warnings,
+        code: d.exit_code(),
+    })
 }
 
 fn jobs_cmd(a: &JobsArgs) -> Result<Output> {

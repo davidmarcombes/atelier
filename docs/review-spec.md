@@ -150,8 +150,9 @@ one (4+ characters), or a revision whose tree is recorded.
 
 Decisions: `land` → `{"landed": {"candidate", "tree", "commit",
 "bookmark", "rebased", "decided_by", "issue_closed", "pushed": true |
-false | null, "warnings"}}`; compact `landed <candidate> <tree> <commit>
-<bookmark> <rebased 0|1> <issue_closed 0|1> <pushed 0|1|->`. `reject` and
+false | null, "working_copy": "moved" | "kept" | "untouched",
+"warnings"}}`; compact `landed <candidate> <tree> <commit> <bookmark>
+<rebased 0|1> <issue_closed 0|1> <pushed 0|1|-> <working_copy>`. `reject` and
 `review prune --yes` → `{"decided": [{"tree", "action", "reason",
 "issue_ready", "warnings"}]}`; compact `<action> <tree> <issue_ready 0|1>
 <reason>`. `review prune` without `--yes` → `{"marked": [item], "deleted":
@@ -198,8 +199,10 @@ bookmark (the configured `base`, default `main`).
 1. **M1 = M0:** the candidate's commit goes on `main` as is.
 2. **M1 ≠ M0:** `jj duplicate M0..<cand> --onto M1`. The original is untouched.
    - **Conflict:** abandon the duplicate, decide nothing, report
-     `conflict` (the candidate is marked `conflict`). The human rejects or
-     revises.
+     `conflict` (the candidate is marked `conflict`). The human rejects it
+     and runs the issue again (`atelier run`), so a new job starts from M1.
+     `revise` is not suggested: a revision starts from the candidate on M0
+     (§5.2), so its result would conflict again [0048].
    - **Clean:** a new tree T1. Record it (same group, `base` = M1, tagged
      `rebased_from` = T0, `job` copied; §6.1), run `gates` on it in a
      temporary workspace (policy from M1, the new base), and evaluate the
@@ -215,6 +218,14 @@ bookmark (the configured `base`, default `main`).
    `ledger stats`.
 5. `close_issue`: `issues close <issue> --reason "landed <commit>"`.
 6. `push = "auto"`: sync and push (§2).
+7. **The working copy follows** [0048]. In the workspace `land` ran in
+   (for a rule land, the repository's main workspace): when `@` is an
+   empty, undescribed change whose parent is M1 (or `@` is M1 itself),
+   `jj new <bookmark>`, so the next change starts from what landed (jj
+   drops the empty change). A change with content or a description on M1
+   is never moved or discarded: it stays, and a warning gives
+   `jj rebase -r @ -d <bookmark>`. `@` anywhere else is left alone.
+   Problems here are warnings; the land is done.
 
 ### 5.2 Revisions
 

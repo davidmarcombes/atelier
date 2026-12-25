@@ -215,7 +215,34 @@ pub struct Landed {
     /// `Some(true)` pushed, `Some(false)` push failed (see warnings),
     /// `None` not asked to.
     pub pushed: Option<bool>,
+    /// What happened to the working copy of the workspace `land` ran in.
+    pub working_copy: WorkingCopy,
     pub warnings: Vec<String>,
+}
+
+/// What `land` did with the working copy (`@`) of the workspace it ran in
+/// (docs/review-spec.md §5.1 step 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingCopy {
+    /// `@` was an empty change on the old tip (or the old tip itself): a
+    /// new empty change on the landed commit replaces it.
+    Moved,
+    /// `@` is a change with content (or a description) on the old tip: left
+    /// where it is, with a warning saying how to rebase it.
+    Kept,
+    /// `@` was elsewhere, or already on the landed commit: nothing to do.
+    Untouched,
+}
+
+impl WorkingCopy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkingCopy::Moved => "moved",
+            WorkingCopy::Kept => "kept",
+            WorkingCopy::Untouched => "untouched",
+        }
+    }
 }
 
 /// Check that `item` may be decided now.
@@ -275,6 +302,7 @@ pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Resu
 
     jj(root, &["bookmark", "set", &bookmark, "-r", &commit])?;
     promote_both(root, &item, by, reason, &commit, rebased)?;
+    let working_copy = follow(root, &tip, &commit, &bookmark, &mut warnings);
 
     let mut issue_closed = false;
     if policy_file.close_issue
@@ -304,8 +332,82 @@ pub fn land(root: &Path, arg: &str, by: DecidedBy, reason: Option<&str>) -> Resu
         decided_by: by,
         issue_closed,
         pushed,
+        working_copy,
         warnings,
     })
+}
+
+/// Where `@` of the workspace at `root` stands: its commit, whether it is
+/// empty and undescribed, and its parents.
+fn working_copy(root: &Path) -> Result<(String, bool, Vec<String>)> {
+    let out = jj(
+        root,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            "\"wc\\t\" ++ commit_id ++ \"\\t\" ++ if(empty && !description, \"1\", \"0\") \
+             ++ \"\\t\" ++ parents.map(|c| c.commit_id()).join(\",\") ++ \"\\n\"",
+        ],
+    )?;
+    let line = out
+        .lines()
+        .find_map(|l| l.strip_prefix("wc\t"))
+        .ok_or_else(|| tool_failed("jj log -r @", format!("unexpected output: {}", out.trim())))?;
+    let mut f = line.split('\t');
+    let commit = f.next().unwrap_or_default().to_owned();
+    let discardable = f.next() == Some("1");
+    let parents = f
+        .next()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok((commit, discardable, parents))
+}
+
+/// After a land, move `@` along with the bookmark when it was an empty
+/// change on the old tip, so the next change starts from what landed.
+/// A change with content is never moved or discarded: it stays, with a
+/// warning. Problems are warnings: the land itself is done.
+fn follow(
+    root: &Path,
+    old_tip: &str,
+    landed: &str,
+    bookmark: &str,
+    warnings: &mut Vec<String>,
+) -> WorkingCopy {
+    let (commit, discardable, parents) = match working_copy(root) {
+        Ok(wc) => wc,
+        Err(e) => {
+            warnings.push(format!("reading the working copy: {e}"));
+            return WorkingCopy::Untouched;
+        }
+    };
+    let on_old_tip = parents.len() == 1 && parents[0] == old_tip;
+    if commit == old_tip || (on_old_tip && discardable) {
+        // jj abandons the empty, undescribed change it leaves.
+        return match jj(root, &["new", bookmark]) {
+            Ok(_) => WorkingCopy::Moved,
+            Err(e) => {
+                warnings.push(format!("jj new {bookmark}: {e}"));
+                WorkingCopy::Untouched
+            }
+        };
+    }
+    if on_old_tip {
+        warnings.push(format!(
+            "your working-copy change {} is on the old {bookmark}; \
+             `jj rebase -r @ -d {bookmark}` moves it onto {}",
+            cliout::short(&commit),
+            cliout::short(landed)
+        ));
+        return WorkingCopy::Kept;
+    }
+    WorkingCopy::Untouched
 }
 
 /// Write the `promote` events: the landed tree, and the reviewed candidate

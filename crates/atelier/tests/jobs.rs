@@ -202,6 +202,8 @@ fn setup(name: &str, timeout_s: u64) -> Option<Env> {
             "bug",
             "--prio",
             "1",
+            "--body",
+            "Input `a\\nb` gives `a`.\n\n- [ ] the last line is kept\n- [ ] a test covers it\n",
         ],
     );
     let doc: Value = serde_json::from_str(&out).unwrap();
@@ -1205,6 +1207,40 @@ fn review_lists_a_gated_candidate_with_the_rules_verdict() {
     assert_eq!(changed[0]["path"], "fake.txt", "{shown:#}");
     assert_eq!(changed[0]["lines"], 1);
     assert_eq!(shown["state"], "recorded");
+    // What the job left: the agent's last message, cost, refusals; and
+    // the issue's checklist.
+    let job = &shown["job"];
+    assert_eq!(
+        job["final_message"], "Edited the file. I couldn't run python.",
+        "{shown:#}"
+    );
+    assert_eq!(job["cost_usd"], 0.5);
+    assert_eq!(job["turns"], 3);
+    assert_eq!(job["permission_denials"][0]["input"], "python gen.py");
+    assert_eq!(
+        shown["checklist"][0]["text"], "the last line is kept",
+        "{shown:#}"
+    );
+    assert_eq!(shown["checklist"][1]["checked"], false);
+    let human = env
+        .atelier(&["--format", "human", "review", "show", &tree[..10]], &[])
+        .stdout;
+    assert!(human.contains("denied    Bash: python gen.py"), "{human}");
+    assert!(human.contains("[ ] a test covers it"), "{human}");
+    assert!(
+        human.contains("the agent said:\n  Edited the file."),
+        "{human}"
+    );
+
+    // `status` adds up what the jobs cost.
+    let st = env.atelier(&["--json", "status"], &[]).json();
+    assert_eq!(st["costs"]["cost_usd"], 0.5, "{st:#}");
+    assert_eq!(st["costs"]["issues"][0]["issue"], env.issue.as_str());
+    assert_eq!(st["costs"]["issues"][0]["jobs"], 1);
+    let later = env
+        .atelier(&["--json", "status", "--since", "2999-01-01"], &[])
+        .json();
+    assert_eq!(later["costs"]["jobs"], 0, "{later:#}");
 
     let stats = review_json(&env, &["stats"]);
     assert_eq!(stats["decisions"], 0);

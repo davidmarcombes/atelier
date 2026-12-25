@@ -6,6 +6,7 @@
 //! - [`queue`]: undecided candidates, their facts, verdicts and marks.
 //! - [`stats`]: agreement between the rule and humans.
 
+pub mod checklist;
 pub mod decide;
 pub mod format;
 pub mod queue;
@@ -15,7 +16,7 @@ pub mod stats;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use cliout::push;
+use cliout::{opt, push};
 
 use crate::cli::Output;
 use crate::{Error, IoContext, Result};
@@ -287,11 +288,142 @@ pub fn describe(review: &Review, root: &Path, tree: &ledger::event::Oid) -> Resu
     Ok(item)
 }
 
+/// What the job that made a candidate left in its runtime files
+/// (`result.json`), for `review show`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JobFacts {
+    pub id: String,
+    pub outcome: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub duration_s: Option<f64>,
+    pub turns: Option<u64>,
+    pub final_message: Option<String>,
+    pub permission_denials: Option<Vec<crate::usage::Denial>>,
+}
+
+/// The job recorded with `tree` (meta `job`), if its directory is still
+/// there.
+pub fn job_result(
+    root: &Path,
+    review: &Review,
+    tree: &ledger::event::Oid,
+) -> Option<(String, Option<crate::jobs::spec::JobResult>)> {
+    let records = queue::latest_records(&review.snapshot.events);
+    let (_, record) = records.get(tree)?;
+    let job = queue::text(&record.meta, "job")?.to_owned();
+    let result = crate::jobs::store::Runtime::open(root)
+        .ok()
+        .and_then(|rt| rt.load_result(&job).ok().flatten());
+    Some((job, result))
+}
+
+fn job_facts(id: String, r: Option<&crate::jobs::spec::JobResult>) -> JobFacts {
+    JobFacts {
+        id,
+        outcome: r.map(|r| r.outcome.as_str().to_owned()),
+        cost_usd: r.and_then(|r| r.usage.cost_usd),
+        duration_s: r.and_then(|r| r.duration_s),
+        turns: r.and_then(|r| r.usage.turns),
+        final_message: r.and_then(|r| r.final_message.clone()),
+        permission_denials: r.and_then(|r| r.permission_denials.clone()),
+    }
+}
+
+/// The checklist of the candidate's issue (empty without an issue).
+fn issue_checklist(root: &Path, review: &Review, i: &Item) -> Vec<checklist::Item> {
+    let (Ok(graph), Some(issue)) = (&review.graph, &i.issue) else {
+        return Vec::new();
+    };
+    crate::doctor::issues_api(root)
+        .detail(graph, &issue.id)
+        .map_or_else(|_| Vec::new(), |d| checklist::items(&d.body))
+}
+
+fn money(v: Option<f64>) -> String {
+    v.map_or_else(
+        || "-".to_owned(),
+        |c| format!("${}", crate::usage::decimal(c)),
+    )
+}
+
+fn check_mark(c: &checklist::Item) -> &'static str {
+    match c.checked {
+        Some(true) => "[x]",
+        Some(false) => "[ ]",
+        None => " - ",
+    }
+}
+
+/// `review show`'s lines about the job and the issue's checklist.
+fn show_job(
+    human: &mut String,
+    compact: &mut String,
+    job: Option<&JobFacts>,
+    list: &[checklist::Item],
+) {
+    if let Some(j) = job {
+        let duration = j.duration_s.map(|d| format!("{d:.0}s"));
+        let turns = j.turns.map(|t| t.to_string());
+        let _ = writeln!(
+            human,
+            "job       {} ({}), cost {}, {}, {} turns",
+            j.id,
+            j.outcome.as_deref().unwrap_or("runtime files gone"),
+            money(j.cost_usd),
+            duration.as_deref().unwrap_or("?s"),
+            turns.as_deref().unwrap_or("?")
+        );
+        push(
+            compact,
+            &[
+                "job",
+                j.id.as_str(),
+                opt(j.outcome.as_deref()),
+                &j.cost_usd
+                    .map_or_else(|| "-".to_owned(), crate::usage::decimal),
+                opt(duration.as_deref()),
+                opt(turns.as_deref()),
+            ],
+        );
+        match &j.permission_denials {
+            Some(d) if d.is_empty() => human.push_str("denied    nothing\n"),
+            Some(d) => {
+                for x in d {
+                    let _ = writeln!(human, "denied    {}: {}", x.tool, x.input);
+                    push(compact, &["denied", x.tool.as_str(), x.input.as_str()]);
+                }
+            }
+            None => {}
+        }
+    }
+    if !list.is_empty() {
+        human.push_str("checklist (from the issue)\n");
+    }
+    for c in list {
+        let _ = writeln!(human, "  {} {}", check_mark(c), c.text);
+        let state = match c.checked {
+            Some(true) => "1",
+            Some(false) => "0",
+            None => "-",
+        };
+        push(compact, &["check", state, c.text.as_str()]);
+    }
+    if let Some(m) = job.and_then(|j| j.final_message.as_deref()) {
+        human.push_str("the agent said:\n");
+        for l in m.lines() {
+            let _ = writeln!(human, "  {l}");
+        }
+        push(compact, &["message", m]);
+    }
+}
+
 /// `atelier review show <cand>`.
 pub fn show_cmd(root: &Path, arg: &str) -> Result<Output> {
     let review = Review::open(root)?;
     let tree = find(&review, arg)?;
     let i = describe(&review, root, &tree)?;
+    let job = job_result(root, &review, &tree).map(|(id, r)| job_facts(id, r.as_ref()));
+    let list = issue_checklist(root, &review, &i);
     let state = review
         .snapshot
         .candidates
@@ -352,8 +484,14 @@ pub fn show_cmd(root: &Path, arg: &str) -> Result<Output> {
     for m in &i.marks {
         push(&mut compact, &["mark", m]);
     }
+    show_job(&mut human, &mut compact, job.as_ref(), &list);
     Ok(Output {
-        json: serde_json::json!({ "candidate": i, "state": state }),
+        json: serde_json::json!({
+            "candidate": i,
+            "state": state,
+            "job": job,
+            "checklist": list,
+        }),
         human,
         compact,
         warnings: Vec::new(),

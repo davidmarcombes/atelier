@@ -251,6 +251,12 @@ pub struct JobResult {
     pub harness: Option<String>,
     pub model: String,
     pub usage: Usage,
+    /// The agent's last message, from its harness's usage parser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_message: Option<String>,
+    /// Tool calls the agent was refused; absent when the parser can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_denials: Option<Vec<crate::usage::Denial>>,
     /// Agent wall-clock seconds.
     pub duration_s: Option<f64>,
     pub gates: Option<GatesSummary>,

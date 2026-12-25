@@ -93,6 +93,7 @@ pub enum Command {
     /// Ready issues, running jobs, recent results and warnings, in brief.
     #[command(after_help = "Examples:
   atelier status
+  atelier status --since 2026-12-01
   atelier status --json")]
     Status(StatusArgs),
     /// Candidates waiting for a human decision, and the review policy.
@@ -396,6 +397,9 @@ pub struct CancelArgs {
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
+    /// Count costs from this time on (`YYYY-MM-DD` or RFC 3339, UTC).
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
     #[arg(long)]
     pub repo: Option<PathBuf>,
 }
@@ -1424,6 +1428,7 @@ const STATUS_READY: usize = 3;
 const STATUS_JOBS: usize = 5;
 const STATUS_RESULTS: usize = 3;
 const STATUS_WARNINGS: usize = 3;
+const STATUS_COST_ISSUES: usize = 3;
 
 fn status(a: &StatusArgs) -> Result<Output> {
     let root = repo_root(a.repo.as_deref())?;
@@ -1450,6 +1455,19 @@ fn status(a: &StatusArgs) -> Result<Output> {
             ));
         }
     }
+    let since = a
+        .since
+        .as_deref()
+        .map(|s| ledger::stats::parse_time(s, false))
+        .transpose()
+        .map_err(|e| Error::Environment(format!("--since: {e}")))?;
+    let costs = match crate::costs::collect(&root, since) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            warnings.push(("ledger", format!("costs unavailable: {e}")));
+            None
+        }
+    };
     let results: Vec<(Summary, Option<JobResult>)> = state
         .recent
         .iter()
@@ -1457,8 +1475,11 @@ fn status(a: &StatusArgs) -> Result<Output> {
         .map(|s| (s.clone(), rt.load_result(&s.id).ok().flatten()))
         .collect();
 
-    let compact = status_compact(&ready, &state, &results, &warnings);
-    let human = status_human(&ready, &state, &results, &warnings);
+    let mut compact = status_compact(&ready, &state, &results, &warnings);
+    let mut human = status_human(&ready, &state, &results, &warnings);
+    if let Some(c) = &costs {
+        costs_lines(&mut human, &mut compact, c);
+    }
     Ok(Output {
         json: serde_json::json!({
             "ready": ready.iter().map(|i| serde_json::json!({
@@ -1472,6 +1493,7 @@ fn status(a: &StatusArgs) -> Result<Output> {
                 "job": to_json(s), "result": r.as_ref().map(to_json),
             })).collect::<Vec<_>>(),
             "warnings": warnings.iter().map(|(c, m)| serde_json::json!({"class": c, "message": m})).collect::<Vec<_>>(),
+            "costs": costs,
         }),
         human,
         compact,
@@ -1481,6 +1503,44 @@ fn status(a: &StatusArgs) -> Result<Output> {
 }
 
 type StatusResults = [(Summary, Option<JobResult>)];
+
+/// `status`'s cost lines: the most expensive issues, then the total.
+fn costs_lines(human: &mut String, compact: &mut String, c: &crate::costs::Costs) {
+    let usd = |v: f64| format!("${}", crate::usage::decimal(v));
+    let _ = writeln!(
+        human,
+        "cost{}: {} over {} jobs, {} issues",
+        c.since
+            .as_deref()
+            .map_or_else(String::new, |s| format!(" since {s}")),
+        usd(c.cost_usd),
+        c.jobs,
+        c.issues.len()
+    );
+    for i in c.issues.iter().take(STATUS_READY + 2) {
+        let _ = writeln!(human, "  {} {} ({} jobs)", i.issue, usd(i.cost_usd), i.jobs);
+    }
+    for i in c.issues.iter().take(STATUS_COST_ISSUES) {
+        push(
+            compact,
+            &[
+                "cost",
+                i.issue.as_str(),
+                &crate::usage::decimal(i.cost_usd),
+                &i.jobs.to_string(),
+            ],
+        );
+    }
+    push(
+        compact,
+        &[
+            "cost-total",
+            &crate::usage::decimal(c.cost_usd),
+            &c.jobs.to_string(),
+            &c.issues.len().to_string(),
+        ],
+    );
+}
 
 fn status_compact(
     ready: &[issues::model::Issue],
@@ -1935,6 +1995,8 @@ mod tests {
             harness: Some("claude-code@2.1.285/claude-code-default".into()),
             model: "sonnet".into(),
             usage: crate::usage::Usage::default(),
+            final_message: None,
+            permission_denials: None,
             duration_s: Some(372.0),
             gates: Some(GatesSummary {
                 passed: false,

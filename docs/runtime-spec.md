@@ -169,6 +169,8 @@ Written once, at the end of `finish`. `atelier run --format json` prints it as
 | `candidate` | the recorded candidate; `null` if none |
 | `model` | the model the agent reported, else the requested one |
 | `usage` | from the harness's usage parser (`harness-spec.md`, Usage parsers); fields it doesn't know are absent (`{}` when nothing was parsed) |
+| `final_message` | the agent's last message, from the same parser; absent when it doesn't give one |
+| `permission_denials` | tool calls the agent was refused, `[{"tool", "input"}]` (`input`: the command's first line, a file path, or the input as JSON, ≤ 200 characters); `[]` when the output says there were none, absent when the parser can't tell |
 | `duration_s` | wall time of the agent stage |
 | `gates` | `null` if gating didn't run; `failed` lists the gates that failed, timed out or errored, optional ones included |
 | `review` | absent unless gates passed. `mode` of the review policy, the rule's `verdict` (`auto`, `human`; `null` in `human` mode) and `reasons`, `landed`; when the rule landed it `commit`, when it tried and couldn't `not_landed` (`<kind>: <message>`, the kinds of `review-spec.md` §4.1) |

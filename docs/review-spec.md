@@ -99,7 +99,7 @@ All in `atelier`, with `--format human|json|compact` (`cli-conventions.md`).
 | Command | Does |
 |---------|------|
 | `review [--group G]` | The queue: undecided candidates whose required gates passed, oldest first, with the rule's verdict and reasons. Then the candidates **marked for delete** (§4.1). |
-| `review show <cand>` | Diff stat against the base, gate results, meta, verdict and reasons, mark if any. |
+| `review show <cand>` | Diff stat against the base, gate results, meta, verdict and reasons, mark if any; the job's cost, duration, turns, refused tool calls and final message; the issue's checklist (§4.3). |
 | `land <cand> [--reason T]` | A human approves: land it (§5). |
 | `reject <cand> --reason T` | `ledger delete` with the reason; the reason is added to the issue as a comment, so the next job's prompt includes it. The issue goes back to ready. |
 | `revise <cand> --reason T [run options]` | Like `reject`, then starts a revision job (§5.2). |
@@ -138,15 +138,36 @@ Output: `review` → JSON `{"queue": [item], "marked": [item]}`; an item is
 {"gates_not_passed", "changed": [{"path", "from", "lines"}], "issue_type",
 "issue_labels"}, "marks"}`. Compact: `cand <tree> <issue> <mode> <verdict|->
 <reasons|-> <title>` per waiting candidate, then `mark <tree> <issue>
-<marks>`. `review show` → `{"candidate": item, "state"}`; compact `cand
-<tree> <state> <issue> <gates> <mode> <verdict> <reasons>`, then `file
-<lines|binary> <path>` and `mark <mark>`. `review stats` → `{"decisions",
+<marks>`. `review show` → `{"candidate": item, "state", "job": {"id", "outcome",
+"cost_usd", "duration_s", "turns", "final_message", "permission_denials":
+[{"tool", "input"}]} | null, "checklist": [{"text", "checked"}]}`; compact
+`cand <tree> <state> <issue> <gates> <mode> <verdict> <reasons>`, then
+`file <lines|binary> <path>`, `mark <mark>`, `job <id> <outcome> <cost>
+<duration> <turns>`, `denied <tool> <input>`, `check <0|1|-> <text>` and
+`message <final message>`. `review stats` → `{"decisions",
 "agreed", "overruled", "cells": [{"rule", "action", "count"}]}`; compact
 `agreement <decisions> <agreed> <overruled>`, then `cell <rule> <action>
 <count>`. A candidate argument is a recorded tree id, a unique prefix of
 one (4+ characters), or a revision whose tree is recorded.
 
 `review prune` is the one command that acts on marks, and it asks first.
+
+### 4.3 What `review show` reads besides the ledger
+
+So that a candidate can be reviewed from `review show` and the diff alone
+[0050]:
+
+- **The job** that recorded the candidate (record meta `job`), from its
+  `result.json` (`runtime-spec.md`): outcome, `cost_usd`, `duration_s`,
+  `turns`, the agent's `final_message` and `permission_denials` (from the
+  harness's usage parser, `harness-spec.md`). Runtime files are
+  ephemeral: once `atelier jobs clean` removed the job, only its id is
+  shown (`outcome` null).
+- **The issue's checklist**, from its body: the task-list items (`- [ ]
+  …`, `- [x] …`; markers `-`, `*`, `+`, `1.`, `1)`; nested ones too) when
+  there are any, else its list items, else nothing. Lines in fenced code
+  blocks don't count. `checked` is `true`/`false` for a task item, `null`
+  for a plain one. Write the "done when" of an issue as a task list.
 
 Decisions: `land` → `{"landed": {"candidate", "tree", "commit",
 "bookmark", "rebased", "decided_by", "issue_closed", "pushed": true |

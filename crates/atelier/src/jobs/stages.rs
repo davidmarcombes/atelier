@@ -851,6 +851,8 @@ pub fn finish(
             .clone()
             .unwrap_or_else(|| job.model.clone()),
         usage: found.usage.clone(),
+        final_message: found.usage.final_message.clone(),
+        permission_denials: found.usage.denials.clone(),
         duration_s: found.duration_s,
         gates: found.gates.clone(),
         review: found.review.clone(),

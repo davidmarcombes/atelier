@@ -19,7 +19,7 @@
 use std::io::Read as _;
 use std::time::Duration;
 
-const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":0.5,"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":1000,"output_tokens":50},"modelUsage":{"fake-model-1":{"costUSD":0.5}}}"#;
+const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":0.5,"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":1000,"output_tokens":50},"modelUsage":{"fake-model-1":{"costUSD":0.5}},"result":"Edited the file. I couldn't run python.","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_0","tool_input":{"command":"python gen.py"}}]}"#;
 const ERROR: &str = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}"#;
 
 fn sleep_secs() -> u64 {

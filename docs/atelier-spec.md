@@ -5,7 +5,7 @@
 > base bookmark), 0044 (setup papercuts: jj settings, tool directories,
 > agent environment, the unsandboxed warning), 0045 (job variables, a
 > shared build cache), 0046 (private paths), 0048 (`drain`, the working
-> copy after `land`), 0049 (`[install]`).
+> copy after `land`), 0049 (`[install]`), 0050 (costs in `status`).
 > Tool behaviour it relies on was measured in `docs/atelier-spike.md`.
 
 `atelier` is the umbrella CLI for project-level chores: making a machine
@@ -33,7 +33,7 @@ atelier [--format F] jobs clean [--older-than AGE] [--repo <dir>]
 atelier [--format F] wait [<job>…] [--any | --all] [--timeout S] [--repo <dir>]
 atelier [--format F] logs <job> [--tail N] [-f] [--repo <dir>]
 atelier [--format F] cancel <job> [--repo <dir>]
-atelier [--format F] status [--repo <dir>]
+atelier [--format F] status [--since DATE] [--repo <dir>]
 atelier [--format F] review [--group G] [--repo <dir>]
 atelier [--format F] review show <cand> [--repo <dir>]
 atelier [--format F] review stats [--since DATE] [--repo <dir>]
@@ -74,7 +74,7 @@ An unreadable file is an `io` error.
   | `jobs` | `id issue harness model stage elapsed_s status` |
   | `wait` | as `run`, one line per job (`-` fields while it still runs) |
   | `jobs clean` | `kind name path`, kind `job`, `lost-job` or `workspace` |
-  | `status` | ≤ 3 `ready short prio type title`, ≤ 5 `job id issue stage elapsed_s status`, `more-jobs N`, ≤ 3 `result id issue status summary`, ≤ 3 `warn class message` |
+  | `status` | ≤ 3 `ready short prio type title`, ≤ 5 `job id issue stage elapsed_s status`, `more-jobs N`, ≤ 3 `result id issue status summary`, ≤ 3 `warn class message`, ≤ 3 `cost issue usd jobs`, `cost-total usd jobs issues` |
 
   Status is the JSON status name (`todo`, `applied`, `already-done`,
   `skipped`, `warning`, `failed`). In compact, warnings go to stderr as
@@ -500,7 +500,15 @@ job still runs `finish`.
   `{"jobs": [result], "stopped", "skipped": [issue]}`; human: each job's
   result, then a summary line with what to do next.
 - `status` is the "what now" view, under ~15 compact lines: ready issues,
-  running jobs, recent results, warnings (unsandboxed harness, lost jobs).
+  running jobs, recent results, warnings (unsandboxed harness, lost jobs),
+  then what the agents cost [0050]: per issue (most expensive first) and
+  in total, from `--since DATE` on (default: all). Costs come from the
+  ledger's records (`cost_usd` on candidates of `bug:<issue>` groups) and,
+  for jobs that recorded nothing (an agent failure, no change), from
+  their `result.json` while it is still in the runtime directory; a job
+  counts once. A cost the agent didn't report counts as nothing. JSON:
+  `"costs": {"cost_usd", "jobs", "issues": [{"issue", "cost_usd",
+  "jobs"}], "since"}` (`null` when the ledger can't be read: a warning).
 
 An unsandboxed harness (empty `sandbox.wrap`) is allowed but warned about:
 on stderr at `run` (and in its JSON `warnings`) the first time it runs in a

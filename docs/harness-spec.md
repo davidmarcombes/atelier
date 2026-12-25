@@ -199,7 +199,10 @@ share a key in `ledger stats`.
 
 A parser reads the agent's output (`out.log`, stdout and stderr together)
 and returns the well-known keys it can find: `tokens_in`, `tokens_cached`,
-`tokens_out`, `turns`, `cost_usd`, and the `model` actually used. A value
+`tokens_out`, `turns`, `cost_usd`, and the `model` actually used. It may
+also return the agent's final message and the tool calls its permissions
+refused; those aren't ledger keys, the job keeps them in `result.json`
+(`final_message`, `permission_denials`) for `review show` [0050]. A value
 the output doesn't give, or gives unreliably, stays missing; it is never
 recorded as zero. Parsers live in `crates/atelier/src/usage.rs`, one
 function per id, tested against captured output in
@@ -220,6 +223,8 @@ function per id, tested against captured output in
 | `turns` | `num_turns` |
 | `cost_usd` | `total_cost_usd`, recorded with at most 6 decimals |
 | `model` | the only key of `modelUsage` |
+| final message | `result`, when it is a non-empty string |
+| permission denials | `permission_denials`: per entry `tool_name`, and `tool_input.command` (first line), else `tool_input.file_path`, else `tool_input` as JSON; cut to 200 characters |
 
 When `is_error` is true and every token count is 0 (budget exhausted,
 unknown model), the token counts are left out; cost and turns are kept.
